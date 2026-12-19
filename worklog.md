@@ -2379,3 +2379,32 @@ Stage Summary:
   3. Do NOT set DEMO_PAYMENTS=1 in production.
   4. Availability of the 15 physical rooms auto-seeds on first /admin housekeeping visit.
 - Not yet deployed — commit + push to main; VPS pulls via ./deploy.sh.
+
+---
+Task ID: R4-audit
+Agent: main
+Task: Deep comprehensive re-audit of booking + payment + invoice + email flows; find and fix remaining bugs.
+
+Work Log (R4 — bugs found & fixed):
+- LIVE MISMATCH DISCOVERED: production API responses did not match local code (empty-body POST → 500, reversed dates → ₹0 quote, availability gaps). Root cause: the R3 audit commit (4eff27b) + one more commit were NEVER PUSHED — production ran a pre-R3 build. All fixes below ship together with the push.
+- [R4-2 HIGH] Pricing engine stacked same-type rules multiplicatively. LIVE PROOF: /api/pricing returned two applied rules "Early Bird (30+ days)" ×0.9 AND "Early Bird" ×0.9 → guests got 19% off instead of 10% (2450 → 1985). Fixed in calculateRoomPrice: per night, at most ONE rule per TYPE applies (most aggressive wins; priority desc tiebreak). Different types still stack. Verified via scripts/verify-r4-pricing.mjs (2450 → 2205).
+- [R4-3 MEDIUM] Feature flags ONLINE_BOOKING / RAZORPAY_PAYMENTS / CASH_ON_DELIVERY were decorative — admin toggles never enforced anywhere. Now enforced server-side in POST /api/guest-booking (503/400 responses), exposed via /api/feature-flags/public, and the /book page filters payment options accordingly. CASH_ON_DELIVERY default flipped to enabled:true so the live "Pay at Hotel" option survives the flag becoming real.
+- [R4-4 MEDIUM] Deactivated rooms (room.active=false) were still quotable (/api/pricing GET) and BOOKABLE (/api/guest-booking) via direct API calls — /api/rooms filters them but these endpoints never did. Both now 404 for inactive rooms.
+- [R4-5 MEDIUM] DELETE /api/rooms crashed with 500 for any room with invoiced history: Invoice→Booking FK made booking deleteMany silently fail, then Room delete hit the leftover Booking FK. Invoices, reminders and review-requests are now cleaned up by booking id/reference before deleting bookings + room.
+- [R4-6 MEDIUM] PATCH /api/bookings CANCELLED→active re-blocked availability in its OWN transaction, with the status update issued separately — a failed update leaked the decrement and every retry decremented AGAIN (inventory double-block). Re-block + update are now ONE transaction (all-or-nothing).
+- [R4-7 MEDIUM] Coupon cart context could be hijacked: parentReference is a guessable client string (GD-+timestamp); passing another guest's recent ref counted THEIR cart toward your coupon min-spend gate. Sibling lookup now also requires matching guestPhone AND createdAt within 2h.
+- [R4-8 LOW-MED] POST /api/rooms seeded 90 availability rows with LOCAL-midnight dates (setHours) — on non-UTC servers rows missed every UTC-midnight lookup and booking created duplicates. Now UTC midnights + createMany skipDuplicates.
+- [R4-9 LOW] Google-review request was scheduled at co+2h = 07:30 IST — BEFORE the 11:00 IST checkout. Now co+8h = 13:30 IST (2.5h after checkout).
+- [R4-10 LOW] Darshan reminder fired at 10:30 AM check-in day — after the 3:00 AM NIRMALYA darshan was already over. NIRMALYA now reminds the evening before (~18:30 IST); USHA/DEEPARADHANA at 06:00 IST check-in morning.
+- [R4-11 LOW] Invoice per-night rate used Math.round(amount/nights) → line items contradicted the total (3 × ₹1,933 next to ₹5,800.00). Rate now floored to whole paise in invoice.ts and /api/invoice.
+- [R4-12 LOW] AdminBookings "paid" badge missed legacy RAZORPAY/UPI/CARD bookings (paid in full but advancePaid=false). Badge now derives from paymentMethod.
+- [R4-13 LOW] PATCH /api/bookings accepted any string as guestEmail ("rajesh@@gmail" stored, every later email bounced silently). Email format validated when non-empty.
+- [R4-14 LOW] getCrowdForecast used local getDay() — every UTC-midnight date read as Sunday on an IST server. Now getUTCDay().
+
+Verification:
+- npx tsc --noEmit → 0 errors. npx eslint (11 touched files) → 0 errors. npm run build → success (all routes compiled).
+- scripts/verify-r4-pricing.mjs → PASS (duplicate EARLY_BIRD no longer stacks).
+- Live tests T1-T7 documented the pre-deploy behaviour; T8+ (post-deploy) re-run after push.
+
+Stage Summary:
+- 14 remaining bugs fixed across pricing/inventory/security/admin/frontend; R3's 2 unpushed commits + this R4 commit pushed together to deploy everything.

@@ -20,11 +20,18 @@ export const fetchCache = "force-no-store";
  * Only flags that control PUBLIC UI behavior are exposed (key → boolean).
  * The full flag list stays behind the MANAGER-only /api/feature-flags.
  */
+// AUDIT FIX (R4): the booking page needs ONLINE_BOOKING / RAZORPAY_PAYMENTS
+// / CASH_ON_DELIVERY to decide which payment options to OFFER — before this,
+// the /book page showed "Pay at Hotel" even when the admin had disabled it,
+// and guests only found out via a 400 after filling the whole form.
 const PUBLIC_FLAGS = [
   "FESTIVAL_POPUP",
   "FIRST_VISIT_POPUP",
   "TEMPLE_TIMINGS_WIDGET",
   "FESTIVAL_BANNER",
+  "ONLINE_BOOKING",
+  "RAZORPAY_PAYMENTS",
+  "CASH_ON_DELIVERY",
 ] as const;
 
 export async function GET() {

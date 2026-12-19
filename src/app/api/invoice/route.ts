@@ -68,12 +68,16 @@ export async function GET(req: NextRequest) {
     toEmail: data.toEmail,
     toGST: data.toGSTIN,
     // Items
+    // AUDIT FIX (R4): rate floored to paise — Math.round made N × rate
+    // disagree with the amount line (see invoice.ts for the full rationale).
     items: [
       {
         description: `${booking.room.name} · ${booking.nights} night(s)`,
         hsn: "996331",
         qty: booking.nights,
-        rate: booking.nights > 0 ? Math.round(booking.amount / booking.nights) : booking.amount,
+        rate: booking.nights > 0
+          ? Math.floor((booking.amount / booking.nights) * 100) / 100
+          : booking.amount,
         amount: booking.amount,
       },
     ],

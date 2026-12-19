@@ -219,8 +219,16 @@ export async function buildInvoiceData(bookingId: string): Promise<InvoiceData |
   // GST rates
   const rates = await getGstRates();
 
-  // Per-night rate
-  const perNightRate = booking.nights > 0 ? Math.round(booking.amount / booking.nights) : booking.amount;
+  // Per-night rate.
+  // AUDIT FIX (R4 — line-item math): Math.round(amount / nights) made the
+  // invoice contradict itself — e.g. ₹5,800 / 3 nights showed "3 × ₹1,933"
+  // next to a ₹5,800.00 total (₹1 off). Floor to whole paise instead so
+  // N × rate never EXCEEDS the charged amount (standard tax-invoice
+  // practice; the last night absorbs the sub-paise remainder).
+  const perNightRate =
+    booking.nights > 0
+      ? Math.floor((booking.amount / booking.nights) * 100) / 100
+      : booking.amount;
 
   // Tax calculations
   const subtotal = booking.amount;

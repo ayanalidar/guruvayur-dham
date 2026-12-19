@@ -36,6 +36,13 @@ const PAYMENT_METHODS = [
   { value: "COD", label: "Pay at Hotel", subLabel: "Pay 100% on arrival", icon: "🏨" },
 ];
 
+// AUDIT FIX (R4 — decorative flags): the admin's ONLINE_BOOKING /
+// RAZORPAY_PAYMENTS / CASH_ON_DELIVERY toggles were never honoured — the
+// page always offered all three options and a disabled option only failed
+// AFTER the guest filled the whole form. Options now filter on the live
+// flags from /api/feature-flags/public (server-side /api/guest-booking
+// enforces the same gates).
+
 // Max guests per booking - increased from 6 to 8 per business rule
 const MAX_GUESTS = 8;
 
@@ -65,6 +72,9 @@ export default function GuestBookingPage() {
   const [darshanSlot, setDarshanSlot] = useState("");
   const [couponCode, setCouponCode] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("RAZORPAY_ADVANCE");
+  // AUDIT FIX (R4): payment options filtered by the admin's live feature
+  // flags (falls back to all options if the flags endpoint is unreachable).
+  const [payMethods, setPayMethods] = useState(PAYMENT_METHODS);
   // AUDIT FIX (static mock rooms): the page used to render the hardcoded
   // ROOMS array from site-data while the backend priced and validated
   // against the DB — admin price edits/deactivations never showed here and
@@ -114,7 +124,7 @@ export default function GuestBookingPage() {
       })
       .catch(() => {});
 
-    // AUDIT FIX: ?room= preselect was gated on source === "google-hotels" —
+    // AUDIT FIX (R4): ?room= preselect was gated on source === "google-hotels" —
     // every other inbound link (room detail CTA, campaigns) was ignored.
     // Any ?room= param now preselects; analytics still records the source.
     const params = new URLSearchParams(window.location.search);
@@ -137,6 +147,27 @@ export default function GuestBookingPage() {
       }
       window.history.replaceState(null, "", "/book");
     }
+
+    // AUDIT FIX (R4): only offer payment options the admin has enabled.
+    fetch("/api/feature-flags/public", { cache: "no-store" })
+      .then(r => r.json())
+      .then(j => {
+        const flags = j?.flags || {};
+        const filtered = PAYMENT_METHODS.filter(p => {
+          if (p.value === "COD") return flags.CASH_ON_DELIVERY !== false;
+          return flags.RAZORPAY_PAYMENTS !== false;
+        });
+        if (filtered.length > 0) {
+          setPayMethods(filtered);
+          // If the currently-selected method just got filtered out, fall
+          // back to the first available one. (Functional update — no stale
+          // closure on paymentMethod.)
+          setPaymentMethod(prev =>
+            filtered.some(p => p.value === prev) ? prev : filtered[0].value,
+          );
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Availability for a room across the SELECTED stay window (or the next 7
@@ -927,7 +958,7 @@ export default function GuestBookingPage() {
                 <div className="mt-4">
                   <label className="text-[10px] uppercase tracking-wider text-ivory/50">Payment Method</label>
                   <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                    {PAYMENT_METHODS.map(p => (
+                    {payMethods.map(p => (
                       <button key={p.value} onClick={() => setPaymentMethod(p.value)} className={cn("flex items-center gap-3 rounded-xl border p-3 text-left transition-all", paymentMethod === p.value ? "border-champagne bg-champagne/10" : "border-champagne/10 hover:border-champagne/30")}>
                         <span className="text-2xl">{p.icon}</span>
                         <div>

@@ -59,7 +59,17 @@ export async function calculateRoomPrice(
       });
       price = av.priceOverride;
     } else {
-      // Apply rules
+      // Apply rules.
+      //
+      // AUDIT FIX (R4 — same-type rule stacking): two active rules of the
+      // SAME type used to stack multiplicatively — live production had both
+      // "Early Bird (30+ days)" and a second "Early Bird" rule, so guests
+      // got 0.9 × 0.9 = 19% off where every rule and the admin UI promised
+      // 10%. Semantic now: per night, AT MOST ONE rule of each type applies
+      // — the most aggressive one (lowest multiplier for discounts, highest
+      // for surges; priority desc breaks ties). Different types still stack
+      // (Weekend surge × Early-bird discount is intended).
+      const matchesByType = new Map<string, (typeof rules)[number]>();
       for (const rule of rules) {
         // AUDIT FIX (was: OR semantics): a rule with BOTH dayOfWeek and a
         // date range applied on any matching weekday OUTSIDE its range
@@ -93,15 +103,32 @@ export async function calculateRoomPrice(
         if (applies && rule.roomType && rule.roomType !== room.type) applies = false;
 
         if (applies) {
-          const before = price;
-          price = Math.round(price * rule.multiplier);
-          applied.push({
-            name: rule.name,
-            type: rule.type,
-            multiplier: rule.multiplier,
-            adjustment: price - before,
-          });
+          const prev = matchesByType.get(rule.type);
+          if (!prev) {
+            matchesByType.set(rule.type, rule);
+          } else {
+            const moreAggressive =
+              rule.multiplier < 1
+                ? rule.multiplier < prev.multiplier // discount: biggest cut wins
+                : rule.multiplier > prev.multiplier; // surge: biggest hike wins
+            if (moreAggressive || (rule.multiplier === prev.multiplier && rule.priority > prev.priority)) {
+              matchesByType.set(rule.type, rule);
+            }
+          }
         }
+      }
+
+      // Apply the surviving per-type winners in priority order (desc) —
+      // same ordering the breakdown always reported.
+      for (const rule of [...matchesByType.values()].sort((a, b) => b.priority - a.priority)) {
+        const before = price;
+        price = Math.round(price * rule.multiplier);
+        applied.push({
+          name: rule.name,
+          type: rule.type,
+          multiplier: rule.multiplier,
+          adjustment: price - before,
+        });
       }
     }
 
@@ -253,7 +280,10 @@ export async function checkEarlyBirdCampaign(checkIn: Date): Promise<{ active: b
  * Estimate crowd level based on bookings + festival calendar
  */
 export async function getCrowdForecast(date: Date): Promise<{ level: string; percentage: number; reason: string }> {
-  const day = date.getDay();
+  // AUDIT FIX (R4): getDay() is the LOCAL weekday — on an IST server every
+  // UTC-midnight date reported Sunday (IST 05:30). Use the UTC weekday to
+  // match how stay dates are keyed everywhere else.
+  const day = date.getUTCDay();
   const isWeekend = day === 5 || day === 6 || day === 0;
 
   // Count bookings for that day

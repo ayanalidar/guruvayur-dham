@@ -236,7 +236,16 @@ export default function AdminBookings() {
                         )}>
                           {b.status.replace("_", " ")}
                         </span>
-                        {b.advancePaid && (
+                        {/* AUDIT FIX (R4): legacy RAZORPAY / UPI / CARD
+                            bookings paid IN FULL but carried advancePaid=false
+                            (the field only covers the new FULL/ADVANCE
+                            methods), so fully-paid bookings showed no badge
+                            at the front desk. Derive from paymentMethod. */}
+                        {(() => {
+                          if (b.paymentMethod === "RAZORPAY_ADVANCE" && b.advancePaid) return "20% paid";
+                          if (["RAZORPAY_FULL", "RAZORPAY", "UPI", "CARD"].includes(b.paymentMethod)) return "Full paid";
+                          return null;
+                        })() && (
                           <span className="ml-1 inline-flex rounded-full bg-champagne/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-champagne">
                             {b.paymentMethod === "RAZORPAY_ADVANCE" ? "20% paid" : "Full paid"}
                           </span>

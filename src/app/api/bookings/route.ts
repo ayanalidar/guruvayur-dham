@@ -443,7 +443,17 @@ const UpdateBookingSchema = z.object({
   departureTime: z.string().max(50).optional(),
   guestName: z.string().max(200).optional(),
   guestPhone: z.string().max(30).optional(),
-  guestEmail: z.string().max(200).optional(),
+  // AUDIT FIX (R4): guestEmail accepted ANY string ≤200 chars — a typo like
+  // "rajesh@@gmail" was stored and then every confirmation/invoice email to
+  // that guest silently bounced. Validate the format when a value is set
+  // (empty string still allowed to clear the field).
+  guestEmail: z
+    .string()
+    .max(200)
+    .optional()
+    .refine((v) => !v || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), {
+      message: "Invalid email address",
+    }),
   notes: z.string().optional(),
 });
 
@@ -488,9 +498,17 @@ export async function PATCH(req: NextRequest) {
   }
 
   // ── CANCELLED → active: re-block availability ─────────────────────
+  // AUDIT FIX (R4 — non-atomic re-block): the availability re-block used
+  // to run in its OWN transaction, with the status update issued
+  // separately afterwards. If that update failed (DB blip, concurrent
+  // edit), the nights stayed decremented while the booking stayed
+  // CANCELLED — and every RETRY decremented AGAIN, double-blocking
+  // inventory. The re-block and the update are now ONE transaction:
+  // either the booking is restored AND the nights are blocked, or
+  // neither happens.
   if (oldStatus === "CANCELLED" && newStatus && newStatus !== "CANCELLED") {
     try {
-      await db.$transaction(
+      const updated = await db.$transaction(
         async (tx) => {
           const ci = new Date(existing.checkIn);
           ci.setUTCHours(0, 0, 0, 0);
@@ -510,16 +528,22 @@ export async function PATCH(req: NextRequest) {
               throw err;
             }
           }
+          return await tx.booking.update({
+            where: { id },
+            data: updateData,
+            include: { room: true },
+          });
         },
         { timeout: 20000 },
       );
+      return NextResponse.json({ booking: updated });
     } catch (err: any) {
       if (err?.soldOutDate) {
         return NextResponse.json({
           error: `Cannot restore booking: ${existing.room.name} is sold out on ${err.soldOutDate.toDateString()}.`,
         }, { status: 409 });
       }
-      console.error("[PATCH /api/bookings] re-block failed:", err?.message || err);
+      console.error("[PATCH /api/bookings] restore failed:", err?.message || err);
       return NextResponse.json({ error: "Failed to restore booking - no changes made" }, { status: 500 });
     }
   }

@@ -164,20 +164,26 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  // Initialize availability for next 90 days
+  // Initialize availability for next 90 days.
+  // AUDIT FIX (R4 — timezone-misaligned rows): this used `setHours(0,0,0,0)`
+  // (LOCAL midnight) + `setDate()` — on any non-UTC server (e.g. TZ=Asia/
+  // Kolkata) every row landed at 18:30 UTC of the PREVIOUS day, so the
+  // `roomId_date` lookups used everywhere else (UTC midnights) MISSED these
+  // rows: the new room looked sold out on its own seeded dates, and
+  // booking it created DUPLICATE availability rows. UTC midnights now,
+  // matching every other writer. Also switched to createMany +
+  // skipDuplicates so a partially-seeded room (or a concurrent seeder)
+  // no longer crashes room creation.
   const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  for (let i = 0; i < 90; i++) {
-    const date = new Date(today);
-    date.setDate(date.getDate() + i);
-    await db.availability.create({
-      data: {
-        roomId: room.id,
-        date,
-        available: room.totalUnits,
-      },
-    });
-  }
+  today.setUTCHours(0, 0, 0, 0);
+  await db.availability.createMany({
+    data: Array.from({ length: 90 }, (_, i) => ({
+      roomId: room.id,
+      date: new Date(today.getTime() + i * 24 * 60 * 60 * 1000),
+      available: room.totalUnits,
+    })),
+    skipDuplicates: true,
+  });
 
   return NextResponse.json({ room: serializeRoom(room), message: "Room created" });
 }
@@ -218,9 +224,29 @@ export async function DELETE(req: NextRequest) {
   }
 
   // Delete related data first (foreign key constraints)
+  // AUDIT FIX (R4 — FK crash on delete): bookings were deleted with a bare
+  // `deleteMany(...).catch(() => {})`, but every booking that ever got an
+  // INVOICE has a FK from Invoice → Booking. That deleteMany silently
+  // failed, `room.delete` then hit the leftover Booking → Room FK and the
+  // whole endpoint 500'd — any room with invoiced history could never be
+  // deleted. Invoices (and reminder/review-request rows keyed by
+  // reference) are now cleaned up first, so deletion actually succeeds.
+  const roomBookings = await db.booking.findMany({
+    where: { roomId: id },
+    select: { id: true, reference: true },
+  });
+  const bookingIds = roomBookings.map((b) => b.id);
+  const bookingRefs = roomBookings.map((b) => b.reference).filter(Boolean);
+  if (bookingIds.length > 0) {
+    await db.invoice.deleteMany({ where: { bookingId: { in: bookingIds } } }).catch(() => {});
+    await db.syncLog.deleteMany({ where: { bookingId: { in: bookingIds } } }).catch(() => {});
+  }
+  if (bookingRefs.length > 0) {
+    await db.reminder.deleteMany({ where: { bookingRef: { in: bookingRefs } } }).catch(() => {});
+    await db.reviewRequest.deleteMany({ where: { bookingRef: { in: bookingRefs } } }).catch(() => {});
+  }
   await db.availability.deleteMany({ where: { roomId: id } });
   await db.ratePlan.deleteMany({ where: { roomId: id } });
-  await db.syncLog.deleteMany({ where: { booking: { roomId: id } } }).catch(() => {});
   // Delete bookings for this room (historical data, no longer needed if room is deleted)
   await db.booking.deleteMany({ where: { roomId: id } }).catch(() => {});
 

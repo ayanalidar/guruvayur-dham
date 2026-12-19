@@ -344,7 +344,12 @@ export const DEFAULT_FEATURE_FLAGS = [
   { key: "WHATSAPP_BOT", label: "WhatsApp Chatbot", description: "WhatsApp bot for guest queries", enabled: true },
   { key: "AI_CHATBOT", label: "AI Chatbot (Groq)", description: "AI-powered chatbot on the website", enabled: true },
   { key: "RAZORPAY_PAYMENTS", label: "Razorpay Payments", description: "Accept online payments via Razorpay", enabled: true },
-  { key: "CASH_ON_DELIVERY", label: "Cash on Delivery", description: "Allow COD (pay at hotel) bookings", enabled: false },
+  // AUDIT FIX (R4): default flipped to true — the /book page has always
+  // offered "Pay at Hotel" as a first-class option, and the flag was never
+  // enforced anywhere. Enforcing it with the old default=false would have
+  // silently removed COD for every guest the moment the check landed.
+  // Admins can still switch it off in /admin/system — now it takes effect.
+  { key: "CASH_ON_DELIVERY", label: "Cash on Delivery", description: "Allow COD (pay at hotel) bookings", enabled: true },
   { key: "EMAIL_NOTIFICATIONS", label: "Email Notifications", description: "Send booking confirmations via email", enabled: false },
   { key: "PUSH_NOTIFICATIONS", label: "Push Notifications", description: "Send push notifications to subscribed devices", enabled: false },
   { key: "CHANNEL_SYNC", label: "Channel Manager Sync", description: "Sync availability with Booking.com/MakeMyTrip/etc.", enabled: true },

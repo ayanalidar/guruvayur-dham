@@ -47,6 +47,19 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Online bookings are limited to 30 nights" }, { status: 400 });
   }
 
+  // AUDIT FIX (R4 — deactivated rooms were quotable): the booking page
+  // prices every selected room through this endpoint, but it never checked
+  // room.active — a room the admin took off sale was still quoted (and
+  // bookable via /api/guest-booking, fixed separately). Fail fast here so
+  // the UI never offers a delisted room in the first place.
+  const roomRow = await db.room.findUnique({ where: { slug: roomSlug }, select: { active: true } });
+  if (!roomRow) {
+    return NextResponse.json({ error: "Room not found" }, { status: 404 });
+  }
+  if (!roomRow.active) {
+    return NextResponse.json({ error: "This room is currently unavailable" }, { status: 404 });
+  }
+
   let pricing;
   try {
     pricing = await calculateRoomPrice(roomSlug, ci, co);

@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { calculateRoomPrice, validateCoupon, checkEarlyBirdCampaign, type CouponResult } from "@/lib/pricing";
 import { generateRef } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limiter";
-import { getSetting } from "@/lib/settings";
+import { getSetting, getFeatureFlag } from "@/lib/settings";
 import { withRetry } from "@/lib/retry";
 import { sendEmailViaHostinger, isHostingerMailConfigured } from "@/lib/email";
 import { buildInvoiceData } from "@/lib/invoice";
@@ -177,9 +177,49 @@ export async function POST(req: NextRequest) {
     parentReference, isMultiRoom = false,
   } = parsed.data;
 
+  // ── 0. Feature-flag enforcement ─────────────────────────────────────
+  // AUDIT FIX (R4 — decorative toggles): the admin's ONLINE_BOOKING /
+  // RAZORPAY_PAYMENTS / CASH_ON_DELIVERY switches were never checked here —
+  // flipping them in /admin/system changed nothing for guests. They now
+  // gate the flow for real. (All three default ON, so a fresh install or a
+  // DB outage preserves today's guest-facing behaviour.)
+  const [onlineBookingEnabled, razorpayEnabled, codEnabled] = await Promise.all([
+    getFeatureFlag("ONLINE_BOOKING"),
+    getFeatureFlag("RAZORPAY_PAYMENTS"),
+    getFeatureFlag("CASH_ON_DELIVERY"),
+  ]);
+  if (!onlineBookingEnabled) {
+    return NextResponse.json(
+      { error: "Online booking is temporarily unavailable. Please contact us at +91-90908 20208 to book by phone." },
+      { status: 503 },
+    );
+  }
+  if (paymentMethod !== "COD" && !razorpayEnabled) {
+    return NextResponse.json(
+      { error: "Online payments are temporarily unavailable. Please choose Pay at Hotel or call +91-90908 20208." },
+      { status: 503 },
+    );
+  }
+  if (paymentMethod === "COD" && !codEnabled) {
+    return NextResponse.json(
+      { error: "Pay at Hotel is currently unavailable for new bookings. Please pay online or call +91-90908 20208." },
+      { status: 400 },
+    );
+  }
+
   // ── 1. Room + date validation (fail fast, BEFORE touching payments) ──
   const room = await db.room.findUnique({ where: { slug: roomSlug } });
   if (!room) return NextResponse.json({ error: "Room not found" }, { status: 404 });
+  // AUDIT FIX (R4): a deactivated room (renovation / delisted) was still
+  // bookable through a direct API call — /api/rooms filters active rooms,
+  // but this endpoint never did. Guests must not be able to pay for a room
+  // the hotel has taken off sale.
+  if (!room.active) {
+    return NextResponse.json(
+      { error: "This room is currently unavailable for booking. Please choose another room or contact us." },
+      { status: 404 },
+    );
+  }
 
   const ci = parseStayDate(checkIn);
   const co = parseStayDate(checkOut);
@@ -239,6 +279,12 @@ export async function POST(req: NextRequest) {
 
     // Server-side cart context: what has this guest already booked as part
     // of the same reservation (same paymentId, else same parentReference)?
+    // AUDIT FIX (R4 — context hijack): parentReference is a GUESSABLE
+    // client string (`GD-` + timestamp). Anyone could pass another guest's
+    // recent parentReference and count THAT cart toward their own coupon
+    // min-spend gate. Siblings now must ALSO match this booking's
+    // guestPhone AND have been created within the last 2 hours (a cart
+    // never spans longer), so only this guest's own in-flight units count.
     let siblingAmountSum = 0;
     let couponAlreadyApplied = 0; // discount consumed by earlier units
     let couponUsedInCart = false;
@@ -248,7 +294,12 @@ export async function POST(req: NextRequest) {
       if (parentReference) linkConditions.push({ notes: { contains: `"parentReference":"${parentReference}"` } });
       if (linkConditions.length > 0) {
         const siblings = await db.booking.findMany({
-          where: { status: { not: "CANCELLED" }, OR: linkConditions },
+          where: {
+            status: { not: "CANCELLED" },
+            guestPhone,
+            createdAt: { gte: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+            OR: linkConditions,
+          },
           select: { amount: true, notes: true },
           take: 20,
         });
@@ -624,8 +675,15 @@ export async function POST(req: NextRequest) {
     };
     const slot = slotTimes[darshanSlot];
     if (slot) {
-      const darshanReminder = new Date(ci);
-      darshanReminder.setHours(5, 0, 0, 0); // morning of check-in
+      // AUDIT FIX (R4 — reminders arriving after the event): the old code
+      // scheduled every darshan reminder for 10:30 AM on check-in day —
+      // useless for the 3:00 AM NIRMALYA darshan (already over) and late
+      // for the 8:30 AM USHA pooja. NIRMALYA now reminds the EVENING
+      // BEFORE check-in (~18:30 IST); USHA / DEEPARADHANA remind at
+      // 06:00 IST on check-in morning. (ci is a UTC midnight.)
+      const darshanReminder = darshanSlot === "NIRMALYA"
+        ? new Date(ci.getTime() - 11 * 60 * 60 * 1000) // 18:30 IST previous evening
+        : new Date(ci.getTime() + 30 * 60 * 1000);     // 06:00 IST check-in morning
       await db.reminder.create({
         data: {
           type: "DARSHAN",
@@ -639,7 +697,10 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const reviewTime = new Date(co.getTime() + 2 * 60 * 60 * 1000);
+  // AUDIT FIX (R4): this was co + 2h = 07:30 IST — BEFORE the 11:00 AM IST
+  // check-out, so the Google-review ask landed while the guest was still
+  // in the room. co + 8h = 13:30 IST, a comfortable 2.5h after checkout.
+  const reviewTime = new Date(co.getTime() + 8 * 60 * 60 * 1000);
   await db.reviewRequest.create({
     data: {
       bookingRef: ref,
