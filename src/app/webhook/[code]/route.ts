@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
 import { db } from "@/lib/db";
+import { getSetting } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -26,10 +28,23 @@ export const dynamic = "force-dynamic";
  * Also accepts GET for health check (returns "OK" if webhook is live).
  */
 
-// The secret token — must match what's configured in the email service
-// settings. Stored as an env var or hardcoded for now.
-// User configured: 5a16df3bca88cea8518c26e2a2c209491557c9127ff04d0b5c58052c5e87d3b5
-const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "5a16df3bca88cea8518c26e2a2c209491557c9127ff04d0b5c58052c5e87d3b5";
+// AUDIT FIX (hardcoded secret): the fallback secret was a REAL 64-hex
+// credential committed to the repo — with WEBHOOK_SECRET unset in the
+// environment, anyone with source access could forge OTA booking emails.
+// There is NO fallback anymore: unset secret → 503 fail-closed.
+// NOTE FOR OPERATOR: rotate the old secret (5a16df3b…d3b5) in the email
+// service + set WEBHOOK_SECRET in the environment / admin Settings.
+async function getWebhookSecret(): Promise<string | null> {
+  const fromDb = await getSetting("WEBHOOK_SECRET");
+  if (fromDb) return fromDb;
+  return process.env.WEBHOOK_SECRET || null;
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+}
 
 export async function GET(req: NextRequest) {
   const code = req.nextUrl.pathname.split("/").pop();
@@ -56,10 +71,20 @@ export async function POST(req: NextRequest) {
   const authHeader = req.headers.get("authorization") || "";
   const bearerToken = authHeader.replace("Bearer ", "");
 
-  if (queryKey !== WEBHOOK_SECRET && bearerToken !== WEBHOOK_SECRET) {
+  // AUDIT FIX (fail-open): previously a hardcoded fallback secret made this
+  // endpoint forgeable; comparisons were also not constant-time.
+  const WEBHOOK_SECRET = await getWebhookSecret();
+  if (!WEBHOOK_SECRET) {
+    return NextResponse.json(
+      { error: "Webhook secret not configured — endpoint disabled. Set WEBHOOK_SECRET." },
+      { status: 503 },
+    );
+  }
+
+  if (!safeEqual(queryKey, WEBHOOK_SECRET) && !safeEqual(bearerToken, WEBHOOK_SECRET)) {
     // Also check X-Webhook-Secret header (some email services use this)
     const headerSecret = req.headers.get("x-webhook-secret") || req.headers.get("x-api-key") || "";
-    if (headerSecret !== WEBHOOK_SECRET) {
+    if (!safeEqual(headerSecret, WEBHOOK_SECRET)) {
       console.error("[webhook] Auth failed for code:", code);
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -245,7 +270,9 @@ export async function POST(req: NextRequest) {
     });
   } catch (e: any) {
     console.error("[webhook] Booking creation failed:", e?.message);
-    // Return 200 anyway so email service doesn't retry indefinitely
-    return NextResponse.json({ ok: true, message: "Email received but booking creation failed — check server logs" });
+    // AUDIT FIX: returning 200 for a DB failure made the email service
+    // treat a FAILED import as delivered — the booking was silently lost.
+    // 500 makes the provider retry.
+    return NextResponse.json({ error: "Booking creation failed — provider should retry" }, { status: 500 });
   }
 }

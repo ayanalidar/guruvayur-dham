@@ -16,12 +16,14 @@ const SubmitReviewSchema = z.object({
   authorName: z.string().min(1).max(200),
   authorEmail: z.string().email().max(200).optional(),
   authorPhone: z.string().max(30).optional(),
-  roomSlug: z.string().min(1).max(200),
+  // AUDIT FIX: roomSlug was REQUIRED (min 1) while the UI labels it
+  // "optional" — every default submission 400'd. Optional now.
+  roomSlug: z.string().min(1).max(200).optional(),
   rating: z.coerce.number().int().min(1).max(5),
   text: z.string().min(1).max(2000),
   title: z.string().max(200).optional(),
   bookingRef: z.string().max(50).optional(),
-  stayDate: z.string().max(50).optional(), // preserved from prior logic
+  stayDate: z.string().max(50).optional(), // validated to parse below
 });
 
 export async function POST(req: NextRequest) {
@@ -47,6 +49,9 @@ export async function POST(req: NextRequest) {
   // Booking table. If a booking exists with this reference AND the guest's
   // phone matches, mark the review as verified. This is the basis for the
   // "Verified Stay" badge shown next to the review on the public site.
+  // AUDIT FIX: the booking STATUS was fetched but never checked — a
+  // CANCELLED or future (never-stayed) booking still earned the badge.
+  // Only completed stays qualify now.
   let verifiedStay = false;
   if (bookingRef) {
     try {
@@ -54,14 +59,23 @@ export async function POST(req: NextRequest) {
         where: { reference: bookingRef },
         select: { guestPhone: true, status: true },
       });
-      if (booking && booking.guestPhone && authorPhone &&
-          booking.guestPhone.replace(/[^0-9]/g, "") === authorPhone.replace(/[^0-9]/g, "")) {
+      if (
+        booking &&
+        (booking.status === "CHECKED_OUT" || booking.status === "CHECKED_IN") &&
+        booking.guestPhone && authorPhone &&
+        booking.guestPhone.replace(/[^0-9]/g, "") === authorPhone.replace(/[^0-9]/g, "")
+      ) {
         verifiedStay = true;
       }
     } catch {
       // DB blip - leave verifiedStay=false (fail-open, review still accepted)
     }
   }
+
+  // AUDIT FIX (500 on bad dates): an unparseable stayDate ("whenever") made
+  // `new Date()` produce Invalid Date → Prisma threw a raw 500.
+  const stayDateParsed = stayDate ? new Date(stayDate) : null;
+  const stayDateSafe = stayDateParsed && !isNaN(stayDateParsed.getTime()) ? stayDateParsed : null;
 
   const review = await db.review.create({
     data: {
@@ -77,7 +91,7 @@ export async function POST(req: NextRequest) {
       guestEmail: authorEmail || null,
       guestPhone: authorPhone || null,
       roomSlug: roomSlug || null,
-      stayDate: stayDate ? new Date(stayDate) : null,
+      stayDate: stayDateSafe,
       bookingRef: bookingRef || null,
       verifiedStay,
     },

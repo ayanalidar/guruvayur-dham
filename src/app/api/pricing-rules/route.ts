@@ -39,8 +39,14 @@ const UpdatePricingRuleSchema = z.object({
 
 /**
  * GET /api/pricing-rules - Returns all dynamic pricing rules
+ * AUDIT FIX (R3): this was UNAUTHENTICATED — the full commercial pricing
+ * strategy (festival surge windows, multipliers, priorities) was scrapable
+ * by competitors. The public site only needs computed quotes from
+ * /api/pricing; the raw rule list is staff-only now.
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const { error } = await requireStaff(req);
+  if (error) return error;
   const rules = await db.dynamicPricingRule.findMany({
     orderBy: { priority: "desc" },
   });

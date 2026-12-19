@@ -60,6 +60,10 @@ export default function HomePage() {
 /* ============ HERO · 3D TILT CARDS ============ */
 function Hero() {
   const { navigate } = useHashRoute();
+  // AUDIT FIX (R3): the hero was fully hardcoded — the seeded hero.* CMS
+  // blocks (eyebrow/headline/highlight/subheadline/bgImage) and their
+  // edits in /admin/content never reached the homepage.
+  const { get } = useContent();
   const containerRef = useRef<HTMLDivElement>(null);
   const mx = useMotionValue(0);
   const my = useMotionValue(0);
@@ -84,7 +88,7 @@ function Hero() {
       <div className="absolute inset-0 -z-10">
         <div className="absolute inset-0 animate-kenburns">
           <Image
-            src="https://images.unsplash.com/photo-1542810634-71277d95dcbb?w=1920&h=1280&fit=crop"
+            src={get("hero.bgImage", "https://images.unsplash.com/photo-1542810634-71277d95dcbb?w=1920&h=1280&fit=crop")}
             alt="Shri Krishna Janmabhoomi temple at golden hour"
             fill
             priority
@@ -112,7 +116,7 @@ function Hero() {
             className="inline-flex items-center gap-2 rounded-full border border-champagne/25 bg-ink-soft/50 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-champagne backdrop-blur-md"
           >
             <span className="h-1.5 w-1.5 animate-diya rounded-full bg-saffron" />
-            Stay · Pooja · Blessing · Since 2020
+            {get("hero.eyebrow", "Stay · Pooja · Blessing · Since 2020")}
           </motion.div>
 
           <motion.h1
@@ -122,9 +126,9 @@ function Hero() {
             className="mt-6 font-serif text-[2.5rem] leading-[1.05] tracking-tight text-ivory sm:text-6xl lg:text-[4.5rem]"
             style={{ fontVariationSettings: '"opsz" 144, "SOFT" 50' }}
           >
-            Where Your Stay
+            {get("hero.headline", "Where Your Stay")}
             <br />
-            Becomes Part of the <GoldFoilText>Journey</GoldFoilText>
+            Becomes Part of the <GoldFoilText>{get("hero.headlineHighlight", "Journey")}</GoldFoilText>
           </motion.h1>
 
           <motion.p
@@ -133,9 +137,10 @@ function Hero() {
             transition={{ duration: 0.7, delay: 0.2 }}
             className="mt-6 max-w-xl text-base leading-relaxed text-ivory/80 sm:text-lg"
           >
-            Guruvayur Dham is a premium pilgrimage stay in Mathura, created for
-            travellers seeking comfort, serenity and thoughtful hospitality while
-            experiencing the sacred land.
+            {get(
+              "hero.subheadline",
+              "Guruvayur Dham is a premium pilgrimage stay in Mathura, created for travellers seeking comfort, serenity and thoughtful hospitality while experiencing the sacred land.",
+            )}
           </motion.p>
 
           <motion.div
@@ -346,7 +351,7 @@ function WhyChooseUs() {
       <OmWatermark className="left-[-6rem] top-20" size="18rem" />
       <div className="container-x relative">
         <SectionHeader
-          eyebrow={t("section.whyUs")}
+          eyebrow={t("whyChooseUs.eyebrow")}
           title={<>More Than a Stay · A <GoldFoilText>Pilgrim Companion</GoldFoilText></>}
           subtitle="We've welcomed 10,000+ pilgrims since 2020. Every detail · from 24×7 hot water to free temple darshan guidance · is designed around what a pilgrim actually needs."
         />
@@ -434,7 +439,7 @@ function RoomPreviews() {
         <div className="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-end">
           <SectionHeader
             align="left"
-            eyebrow={t("section.rooms")}
+            eyebrow={t("rooms.eyebrow")}
             title={<>Cinematic Dark-Luxe <GoldFoilText>Rooms</GoldFoilText></>}
             subtitle="From ₹1,250/night King Deluxe to ₹2,699 Privilege Suite · every option is sanitised daily and a 2-minute walk from Mathura Junction railway station."
             className="!mx-0"
@@ -511,7 +516,7 @@ function PlanDarshan() {
     <section className="relative bg-ink py-24 lg:py-32">
       <div className="container-x">
         <SectionHeader
-          eyebrow={t("section.darshan")}
+          eyebrow={t("darshan.eyebrow")}
           title={<>Everything You Need for a <GoldFoilText>Blessed Visit</GoldFoilText></>}
           subtitle="From darshan timings to festival calendars · we've put together the essential resources every Mathura pilgrim needs."
         />
@@ -755,7 +760,7 @@ function PoojaPreview() {
         <div className="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-end">
           <SectionHeader
             align="left"
-            eyebrow={t("section.pooja")}
+            eyebrow={t("pooja.eyebrow")}
             title={<>Book Sacred Poojas at <GoldFoilText>Temple Rates</GoldFoilText></>}
             subtitle="Zero commission, zero waiting in queue. Our team coordinates with the temple pandit on your behalf."
             className="!mx-0"
@@ -819,7 +824,7 @@ function Testimonials() {
       <FloatingDiyas count={8} />
       <div className="container-x relative">
         <SectionHeader
-          eyebrow={t("section.testimonials")}
+          eyebrow={t("testimonials.eyebrow")}
           title={<>Loved by <GoldFoilText>10,000+ Pilgrims</GoldFoilText></>}
           subtitle={`${SITE.rating} ★ average rating across Google, Booking.com & MakeMyTrip from ${SITE.reviewCount}+ verified reviews.`}
         />
@@ -902,7 +907,7 @@ function AboutTeaser() {
           <div>
             <SectionHeader
               align="left"
-              eyebrow={t("section.about")}
+              eyebrow={t("about.eyebrow")}
               title={<>A Modern Pilgrim Home Since <GoldFoilText>2020</GoldFoilText></>}
               className="!mx-0"
             />

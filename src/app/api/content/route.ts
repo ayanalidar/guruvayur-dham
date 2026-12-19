@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { requireStaff } from "@/lib/auth";
+import { requireStaff, getUserFromRequest } from "@/lib/auth";
 import { withErrorHandler } from "@/lib/api-safe";
 
 // CRITICAL: opt out of Next.js's static route caching.
@@ -28,16 +28,23 @@ const BulkContentUpdateSchema = z.object({
 
 // GET /api/content · fetch all content blocks (or by ?category=)
 // FUNCTIONAL (Round 3 F17 fix): wrapped in withErrorHandler.
+// AUDIT FIX (R3 — data leak): the unauthenticated response included
+// invoice.* blocks (bank account number, IFSC, GSTIN) seeded by /api/seed.
+// Those are invoice-only values — they are filtered out of public
+// responses and returned only to authenticated staff.
 export const GET = withErrorHandler(async (req: NextRequest) => {
   const cat = req.nextUrl.searchParams.get("category");
+  const session = await getUserFromRequest(req).catch(() => null);
+  const isStaff = !!session && session.role !== "GUEST";
   const blocks = await db.contentBlock.findMany({
     where: cat ? { category: cat } : undefined,
   });
+  const visible = isStaff ? blocks : blocks.filter((b) => !b.key.startsWith("invoice."));
   // convert to key->value map for easy frontend use
   const map: Record<string, string> = {};
-  for (const b of blocks) map[b.key] = b.value;
+  for (const b of visible) map[b.key] = b.value;
   return NextResponse.json(
-    { blocks, map },
+    { blocks: visible, map },
     {
       headers: {
         "Cache-Control": "no-store, no-cache, must-revalidate",

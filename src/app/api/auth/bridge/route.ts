@@ -33,7 +33,11 @@ import { setSessionCookie, detectHttps } from "@/lib/auth";
  *   then redirect to /dashboard — and the app now recognizes the user.
  */
 export async function GET(req: NextRequest) {
-  const next = req.nextUrl.searchParams.get("next") || "/dashboard";
+  // AUDIT FIX (open redirect): ?next=https://evil or //evil redirected a
+  // freshly-logged-in user (cookies just set) to an attacker site. Only
+  // same-site absolute paths are allowed now.
+  const rawNext = req.nextUrl.searchParams.get("next") || "/dashboard";
+  const next = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/dashboard";
   const isHttps = detectHttps(req);
 
   try {

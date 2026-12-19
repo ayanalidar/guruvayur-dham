@@ -102,23 +102,43 @@ export async function GET(req: NextRequest) {
   const roomPerformance = Object.values(roomMap).sort((a, b) => b.revenue - a.revenue);
 
   // ===== OCCUPANCY FORECAST (next 14 days) =====
+  // AUDIT FIX (R3 — up to 400% occupancy): the old loop subtracted each
+  // per-room `available` from the PROPERTY-WIDE unit total (15) — 5 room
+  // types with full rows produced "60 booked of 15" → 400% occupancy.
+  // Booked units are now computed per room against that room's own
+  // totalUnits, and a room with NO availability row for a date counts as
+  // 0 booked (missing row = fully available). One query covers all 14 days.
   const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  today.setUTCHours(0, 0, 0, 0);
   const forecast: Array<{ date: string; occupancy: number; booked: number; total: number }> = [];
-  const totalUnits = await db.room.aggregate({ _sum: { totalUnits: true } });
-  const totalUnitsNum = totalUnits._sum.totalUnits || 15;
+  const activeRooms = await db.room.findMany({
+    where: { active: true },
+    select: { id: true, totalUnits: true },
+  });
+  const totalUnitsNum = activeRooms.reduce((s, r) => s + r.totalUnits, 0) || 15;
+  const unitByRoom = new Map(activeRooms.map((r) => [r.id, r.totalUnits]));
+
+  const forecastEnd = new Date(today.getTime() + 14 * 24 * 60 * 60 * 1000);
+  const forecastRows = await db.availability.findMany({
+    where: { date: { gte: today, lt: forecastEnd }, roomId: { in: activeRooms.map((r) => r.id) } },
+    select: { roomId: true, date: true, available: true },
+  });
+  // bookedUnits: ISO date -> units booked (rows only; missing row = 0)
+  const bookedByDate = new Map<string, number>();
+  for (const row of forecastRows) {
+    const iso = row.date.toISOString().slice(0, 10);
+    const roomUnits = unitByRoom.get(row.roomId) || 0;
+    const booked = Math.max(0, roomUnits - row.available);
+    bookedByDate.set(iso, (bookedByDate.get(iso) || 0) + booked);
+  }
 
   for (let i = 0; i < 14; i++) {
-    const date = new Date(today);
-    date.setDate(date.getDate() + i);
-    const availability = await db.availability.findMany({ take: 1000,
-      where: { date },
-      select: { available: true },
-    });
-    const booked = availability.reduce((s, a) => s + (totalUnitsNum - a.available), 0);
-    const occupancy = totalUnitsNum > 0 ? Math.round((booked / totalUnitsNum) * 100) : 0;
+    const date = new Date(today.getTime() + i * 24 * 60 * 60 * 1000);
+    const iso = date.toISOString().slice(0, 10);
+    const booked = bookedByDate.get(iso) || 0;
+    const occupancy = totalUnitsNum > 0 ? Math.min(100, Math.round((booked / totalUnitsNum) * 100)) : 0;
     forecast.push({
-      date: date.toISOString().slice(0, 10),
+      date: iso,
       occupancy,
       booked,
       total: totalUnitsNum,

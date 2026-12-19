@@ -80,6 +80,27 @@ export async function POST(req: NextRequest) {
       continue;
     }
     if (existing.totalUnits !== count) {
+      // AUDIT FIX (R3 overbooking): blindly LOWERING totalUnits could drop
+      // it below the number of units already sold on some date (e.g. 5 King
+      // Deluxe sold → set totalUnits=4 → 5 confirmed bookings for 4 physical
+      // rooms, and the restore cap `available < totalUnits` then blocks
+      // legitimate restores). Reject the lowering when any date (today or
+      // later) has more units sold than the new count.
+      if (count < existing.totalUnits) {
+        const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+        const soldRows = await db.availability.findMany({
+          where: { roomId: existing.id, date: { gte: today } },
+          select: { date: true, available: true },
+        });
+        const oversold = soldRows.find(r => (existing.totalUnits - r.available) > count);
+        if (oversold) {
+          changes.push({
+            slug, from: existing.totalUnits, to: count,
+            skipped: `rejected — ${existing.totalUnits - oversold.available} units already sold on ${oversold.date.toISOString().slice(0, 10)} (more than the new count of ${count}). Cancel/rebook those bookings first.`,
+          });
+          continue;
+        }
+      }
       await db.room.update({
         where: { slug },
         data: { totalUnits: count },

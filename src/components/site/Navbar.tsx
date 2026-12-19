@@ -9,6 +9,7 @@ import { useHashRoute, isRouteActive } from "@/lib/router";
 import { useContent } from "@/lib/use-cms";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n/context";
+import LanguageSelector from "@/components/site/LanguageSelector";
 import { toast } from "sonner";
 
 export default function Navbar() {
@@ -225,6 +226,9 @@ export default function Navbar() {
 
         {/* Desktop CTAs */}
         <div className="hidden items-center gap-2 lg:flex">
+          {/* AUDIT FIX (R3): the language switcher only existed on the login
+              page — guests could never switch to Hindi on the public site. */}
+          <LanguageSelector />
           {/* Auth-aware: show "Welcome, [name] · Logout" if logged in,
               otherwise show the Login icon button. This was the source
               of the "click home → logged out" perception - the Navbar

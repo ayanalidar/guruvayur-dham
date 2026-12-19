@@ -37,14 +37,27 @@ export default function ReviewSubmitPage() {
 
     setLoading(true);
     try {
+      // AUDIT FIX: the raw form sent authorEmail: "" and roomSlug: "" —
+      // zod's .optional() rejects empty strings, so EVERY default submission
+      // 400'd with "Invalid input". Empty optionals are omitted now.
+      const payload: any = { ...form };
+      if (!payload.authorEmail) delete payload.authorEmail;
+      if (!payload.authorPhone) delete payload.authorPhone;
+      if (!payload.roomSlug) delete payload.roomSlug;
+      if (!payload.stayDate) delete payload.stayDate;
+      if (!payload.bookingRef) delete payload.bookingRef;
+      if (!payload.title) delete payload.title;
       const r = await fetch("/api/reviews/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       });
       const j = await r.json();
       if (j.error) {
-        toast.error(j.error);
+        const detail = j.details?.fieldErrors
+          ? Object.values(j.details.fieldErrors).flat().filter(Boolean)[0]
+          : null;
+        toast.error(detail ? `${j.error}: ${detail}` : j.error);
       } else {
         setSubmitted(true);
         toast.success("Review submitted! Thank you.");

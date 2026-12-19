@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Star, Users, Maximize, Bed, MessageCircle, Check, ChevronRight, ArrowLeft, Calendar, Wifi, Snowflake, Tv, ShowerHead, Eye,
@@ -22,9 +22,62 @@ const amenityLabels: Record<string, string> = {
 
 export default function RoomDetailPage({ slug }: { slug: string }) {
   const { navigate } = useHashRoute();
-  const room = ROOMS.find((r) => r.slug === slug) || ROOMS[0];
+  // AUDIT FIX (static mock data): the detail page rendered the hardcoded
+  // ROOMS array — admin price edits never showed here. Live room data is
+  // fetched from /api/rooms; the static array is only a loading fallback.
+  const staticRoom = ROOMS.find((r) => r.slug === slug);
+  const [liveRoom, setLiveRoom] = useState<Room | null>(null);
+  useEffect(() => {
+    fetch("/api/rooms", { cache: "no-store" })
+      .then(r => r.json())
+      .then(j => {
+        const found = (j.rooms || []).find((r: any) => r.slug === slug);
+        setLiveRoom(found || null);
+      })
+      .catch(() => {})
+  }, [slug]);
+  // Unknown slug: show Not Found once we KNOW it's not in the live catalog
+  // (before that, the static fallback avoids a flash of emptiness).
+  const room = liveRoom || staticRoom;
   const [activeImg, setActiveImg] = useState(0);
-  const { count: viewerCount, connected: viewerConnected } = useViewerCount(room.slug);
+  // AUDIT FIX (fake availability): the sidebar hardcoded Mon–Thu "Avail" and
+  // Fri–Sat "Full" for every room — real availability is fetched now.
+  const [weekAvailability, setWeekAvailability] = useState<Array<{ label: string; date: string; available: number } | null>>([]);
+  useEffect(() => {
+    if (!room) return;
+    fetch(`/api/availability?roomSlug=${room.slug}&days=7`, { cache: "no-store" })
+      .then(r => r.json())
+      .then(j => {
+        // AUDIT FIX (R3): with ?roomSlug= the API returns an OBJECT
+        // ({roomSlug, days}), not an array — `j.availability[0].days` was
+        // always undefined and the 7-day grid showed loading placeholders
+        // forever on every room page.
+        const av: any = j?.availability;
+        const days = Array.isArray(av) ? (av[0]?.days || []) : (av?.days || []);
+        const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        setWeekAvailability(
+          days.slice(0, 7).map((d: any) => ({
+            label: dayNames[new Date(`${d.date}T00:00:00.000Z`).getUTCDay()],
+            date: d.date,
+            available: d.available,
+          })),
+        );
+      })
+      .catch(() => setWeekAvailability([]));
+  }, [room?.slug]);
+  const { count: viewerCount, connected: viewerConnected } = useViewerCount(room?.slug || "");
+
+  if (!room) {
+    return (
+      <div className="animate-page-reveal min-h-[70vh] grid place-items-center bg-ink px-4 pt-24">
+        <div className="text-center">
+          <h2 className="font-serif text-3xl text-ivory">Room Not Found</h2>
+          <p className="mt-2 text-sm text-ivory/60">This room may no longer be available. Browse our current rooms instead.</p>
+          <button onClick={() => navigate("/rooms")} className="btn-luxe mt-6">View All Rooms</button>
+        </div>
+      </div>
+    );
+  }
 
   const waMsg = `Namaskaram! I'd like to book the "${room.name}" at Guruvayur Dham (${formatINR(room.price)}/night). Please share availability.`;
   const related = ROOMS.filter((r) => r.slug !== room.slug).slice(0, 3);
@@ -142,7 +195,9 @@ export default function RoomDetailPage({ slug }: { slug: string }) {
               )}
 
               <div className="mt-6 flex flex-col gap-3">
-                <MagneticButton onClick={() => navigate("/book")}>
+                {/* AUDIT FIX: CTA never passed the room slug — guests landed
+                    on /book with an empty cart and had to find the room again. */}
+                <MagneticButton onClick={() => navigate(`/book?room=${room.slug}`)}>
                   <MessageCircle className="h-5 w-5" /> Book This Room
                 </MagneticButton>
                 <button
@@ -189,19 +244,24 @@ export default function RoomDetailPage({ slug }: { slug: string }) {
               </h3>
               <p className="mt-2 text-xs text-ivory/50">Next 7 days</p>
               <div className="mt-4 grid grid-cols-7 gap-1.5">
-                {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => {
-                  const available = i !== 4 && i !== 5;
+                {(weekAvailability.length > 0
+                  ? weekAvailability
+                  : Array.from({ length: 7 }, (_, i) => null)
+                ).map((d, i) => {
+                  const available = d ? d.available > 0 : null;
                   return (
                     <div
-                      key={d}
+                      key={d?.date || `loading-${i}`}
                       className={`rounded-lg border p-2 text-center text-[10px] ${
-                        available
-                          ? "border-green-500/30 bg-green-500/10 text-green-300"
-                          : "border-red-500/30 bg-red-500/10 text-red-300"
+                        available === null
+                          ? "border-champagne/15 bg-ink/40 text-ivory/40"
+                          : available
+                            ? "border-green-500/30 bg-green-500/10 text-green-300"
+                            : "border-red-500/30 bg-red-500/10 text-red-300"
                       }`}
                     >
-                      <p className="font-bold">{d}</p>
-                      <p className="mt-0.5">{available ? "Avail" : "Full"}</p>
+                      <p className="font-bold">{d ? d.label : "—"}</p>
+                      <p className="mt-0.5">{available === null ? "…" : available ? "Avail" : "Full"}</p>
                     </div>
                   );
                 })}
@@ -216,7 +276,7 @@ export default function RoomDetailPage({ slug }: { slug: string }) {
                   Book online now · instant confirmation.
                 </p>
                 <button
-                  onClick={() => navigate("/book")}
+                  onClick={() => navigate(`/book?room=${room.slug}`)}
                   className="btn-luxe mt-3 w-full"
                 >
                   Book Now

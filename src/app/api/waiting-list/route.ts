@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { rateLimit } from "@/lib/rate-limiter";
 
 const CreateWaitingListSchema = z.object({
   roomSlug: z.string().min(1).max(200),
@@ -35,8 +36,24 @@ export async function GET(req: NextRequest) {
 }
 
 // POST /api/waiting-list · join waitlist
+// AUDIT FIX (R3): this public write had NO rate limit (every other public
+// write is throttled) — anyone could spam unbounded WaitingList +
+// Notification rows.
 export async function POST(req: NextRequest) {
-  const parsed = CreateWaitingListSchema.safeParse(await req.json());
+  const rl = await rateLimit(req, { window: 3600, max: 5, key: "waiting-list-join" });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many waitlist requests. Please try again later." },
+      { status: 429 }
+    );
+  }
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const parsed = CreateWaitingListSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

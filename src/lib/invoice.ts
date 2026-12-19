@@ -19,6 +19,7 @@
 import { db } from "@/lib/db";
 import { getSetting } from "@/lib/settings";
 import { SITE } from "@/lib/site-data";
+import { getPaidAmount } from "@/lib/cancellation";
 
 export interface InvoiceData {
   // Invoice metadata
@@ -67,6 +68,11 @@ export interface InvoiceData {
   igstAmount: string;
   grandTotal: string;
 
+  // Payment status (optional - shown only when the guest paid online)
+  paidAmount?: number;      // what the guest already paid (INR): full or 20% advance
+  advanceReceived?: string; // formatted, e.g. "₹2,000.00" (empty when nothing paid)
+  balanceDue?: string;      // formatted grand total minus what was paid
+
   // Payment + bank
   paymentMethod: string;
   bank: {
@@ -80,6 +86,10 @@ export interface InvoiceData {
   terms: string[];          // numbered terms
   footerCredit: string;
   logoPath: string;
+
+  // AUDIT FIX: cancelled bookings used to get a normal "amount due" tax
+  // invoice as if the stay was live. The PDF now stamps a CANCELLED banner.
+  bookingStatus?: string;   // CONFIRMED | CANCELLED | ...
 }
 
 /**
@@ -133,8 +143,21 @@ export async function getGstRates(): Promise<{
 
 /**
  * Get a CMS block value with fallback.
+ *
+ * AUDIT FIX (R3): invoice.* blocks are seeded and edited as ContentBlock
+ * rows (see /api/seed + the CMS admin) — but this helper only read the
+ * Setting table, so every value silently fell back to the SITE constants
+ * and admin edits (hotel name, GSTIN, bank details, terms) NEVER appeared
+ * on invoices. Read ContentBlock first, then Setting (backwards compat for
+ * operators who stored them there), then the hard fallback.
  */
 async function getCMS(key: string, fallback: string): Promise<string> {
+  try {
+    const block = await db.contentBlock.findUnique({ where: { key } });
+    if (block?.value && block.value.trim().length > 0) return block.value;
+  } catch {
+    // DB blip - try Setting below
+  }
   const v = await getSetting(key);
   return v || fallback;
 }
@@ -156,14 +179,23 @@ export async function buildInvoiceData(bookingId: string): Promise<InvoiceData |
   if (!booking) return null;
 
   // Ensure an Invoice row exists (auto-creates with sequential number).
+  // AUDIT FIX (creation race): two concurrent first-time builds (email PDF
+  // + staff download) both saw null, both created → the loser crashed on
+  // the unique bookingId constraint and the email attachment was dropped.
+  // Now the loser re-fetches the winner's row.
   let invoice = booking.invoice;
   if (!invoice) {
-    invoice = await db.invoice.create({
-      data: {
-        bookingId: booking.id,
-        // number auto-increments via Prisma default
-      },
-    });
+    try {
+      invoice = await db.invoice.create({
+        data: {
+          bookingId: booking.id,
+          // number auto-increments via Prisma default
+        },
+      });
+    } catch {
+      invoice = await db.invoice.findUnique({ where: { bookingId: booking.id } });
+      if (!invoice) throw new Error("Invoice row could not be created or fetched");
+    }
   }
 
   // Read all CMS blocks (with fallback to SITE constants)
@@ -203,9 +235,22 @@ export async function buildInvoiceData(bookingId: string): Promise<InvoiceData |
   }
   const grandTotal = subtotal + cgstAmount + sgstAmount + igstAmount;
 
+  // How much the guest already paid online:
+  // AUDIT FIX (R3): this used to hardcode RAZORPAY_ADVANCE/RAZORPAY_FULL,
+  // so UPI / CARD / legacy-RAZORPAY full payments showed paidAmount=0 and
+  // the invoice printed "Balance Due = full amount" for a guest who had
+  // already paid in full. Use the shared getPaidAmount() semantics (same
+  // as refunds) so the invoice, the refund flow and the booking response
+  // all agree on what was actually charged.
+  const paidAmount = getPaidAmount(booking);
+  const balanceDueAmount = Math.max(0, grandTotal - paidAmount);
+
   return {
     invoiceNumber: String(invoice.number),
-    invoiceDate: formatDateIndian(new Date()),
+    // AUDIT FIX: the invoice date used to be `now` — re-downloading an old
+    // invoice tomorrow printed tomorrow's date under the original number
+    // (tax-record integrity). Pin it to the invoice row's creation date.
+    invoiceDate: formatDateIndian(invoice.generatedAt || booking.createdAt),
     dueDate: formatDateIndian(booking.checkIn),
 
     fromName,
@@ -248,6 +293,11 @@ export async function buildInvoiceData(bookingId: string): Promise<InvoiceData |
 
     grandTotal: formatINR(grandTotal),
 
+    // Payment status - rendered under the G. TOTAL box when anything was paid
+    paidAmount,
+    advanceReceived: paidAmount > 0 ? formatINR(paidAmount) : "",
+    balanceDue: paidAmount > 0 ? formatINR(balanceDueAmount) : "",
+
     paymentMethod: booking.paymentMethod || "UPI",
     bank: {
       name: bankName,
@@ -259,5 +309,7 @@ export async function buildInvoiceData(bookingId: string): Promise<InvoiceData |
     terms,
     footerCredit,
     logoPath,
+
+    bookingStatus: booking.status,
   };
 }

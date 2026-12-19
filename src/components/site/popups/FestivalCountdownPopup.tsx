@@ -6,7 +6,6 @@ import { Calendar, X, ChevronRight, Sparkles } from "lucide-react";
 import { EVENTS } from "@/lib/site-data";
 import { useContent } from "@/lib/use-cms";
 import { useHashRoute } from "@/lib/router";
-import { getFeatureFlag } from "@/lib/settings";
 import { useAnalytics } from "@/lib/use-analytics";
 
 /**
@@ -61,7 +60,14 @@ export default function FestivalCountdownPopup() {
     // Don't show on admin/login/book routes
     if (path.startsWith("/admin") || path === "/login" || path === "/book") return;
 
-    getFeatureFlag("FESTIVAL_POPUP").then(setEnabled);
+    // AUDIT FIX (R3): getFeatureFlag is SERVER-ONLY (Prisma + node:crypto
+    // were shipped in the client bundle, and in the browser it always fell
+    // back to the default — the admin toggle never reached the live site).
+    // Read the whitelisted public flags from the lightweight endpoint.
+    fetch("/api/feature-flags/public", { cache: "no-store" })
+      .then(r => r.json())
+      .then(j => setEnabled(j?.flags?.FESTIVAL_POPUP !== false))
+      .catch(() => setEnabled(false));
 
     const now = new Date();
     const thresholdDays = parseInt(get("festivalPopup.daysThreshold", String(DEFAULT_DAYS_THRESHOLD)));

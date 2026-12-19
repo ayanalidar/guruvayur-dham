@@ -131,7 +131,11 @@ export default function Home() {
     if (path === "/influencer") return <InfluencerPortalPage />;
     if (path === "/policies") return <PolicyPage />;
     if (SEO_PAGE_SLUGS.includes(path.replace(/^\//, ""))) return <SEOPage slug={path.replace(/^\//, "")} />;
-    if (path === "/settings") return <AdminGuard><SettingsPage /></AdminGuard>;
+    // AUDIT FIX (R3): the page is mounted for ALL staff roles but its data
+    // endpoint requires MANAGER/ACCOUNTANT — receptionists saw an empty
+    // partner list and lying "saved/removed" toasts. Gate the page to the
+    // roles the API accepts.
+    if (path === "/settings") return <AdminGuard roles={["MANAGER", "ACCOUNTANT"]}><SettingsPage /></AdminGuard>;
     if (path === "/cms") return <AdminGuard><CMSPage /></AdminGuard>;
     if (path === "/reset-password") return <LoginPage />;
     if (path.startsWith("/kitchen/")) {

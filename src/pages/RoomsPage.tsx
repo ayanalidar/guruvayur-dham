@@ -109,10 +109,17 @@ export default function RoomsPage() {
 
   return (
     <div className="animate-page-reveal">
+      {/* AUDIT FIX (R3): the CMS/translated `rooms.title` was fetched but
+          never rendered — the header was hardcoded. The word "Rooms"
+          keeps its gold-foil treatment when present. */}
       <PageHeader
         eyebrow={eyebrow}
         icon={BedDouble}
-        title={<>Cinematic Dark-Luxe <GoldFoilText>Rooms</GoldFoilText></>}
+        title={title.includes("Rooms") ? (
+          <>{title.split("Rooms")[0]}<GoldFoilText>Rooms</GoldFoilText>{title.split("Rooms").slice(1).join("Rooms")}</>
+        ) : (
+          <GoldFoilText>{title}</GoldFoilText>
+        )}
         subtitle={subtitle}
         crumbs={[{ label: "Home", route: "/" }, { label: "Rooms" }]}
       />
@@ -314,8 +321,11 @@ function RoomCard({ room, liveAvailable, onView }: { room: Room; liveAvailable?:
                 >
                   <Eye className="h-3.5 w-3.5" /> View
                 </button>
+                {/* AUDIT FIX: "Book" went to the DETAIL page instead of the
+                    booking flow — now goes straight to /book with the room
+                    preselected. */}
                 <button
-                  onClick={() => navigate(`/rooms/${room.slug}`)}
+                  onClick={() => navigate(`/book?room=${room.slug}`)}
                   className="inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-champagne to-gold-deep px-4 py-2 text-xs font-semibold text-ink transition-transform hover:scale-105"
                 >
                   <MessageCircle className="h-3.5 w-3.5" /> Book

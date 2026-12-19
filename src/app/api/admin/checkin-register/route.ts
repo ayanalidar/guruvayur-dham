@@ -103,8 +103,22 @@ export async function PATCH(req: NextRequest) {
   }
 
   // Parse existing notes (might have other data like parentReference etc.)
+  // AUDIT FIX (R3 data loss): when notes was NOT valid JSON (e.g. a walk-in
+  // text note, or a booking whose notes got the [CANCELLED …] audit text
+  // appended), the old `catch {}` silently reset notes to {} — wiping the
+  // paymentId / coupon / pricing data that refunds and invoices depend on.
+  // Preserve the original text under _rawNotes instead.
   let notes: any = {};
-  try { notes = JSON.parse(booking.notes || "{}"); } catch {}
+  let notesParsed = false;
+  try {
+    notes = JSON.parse(booking.notes || "{}");
+    notesParsed = true;
+  } catch {
+    notes = {};
+  }
+  if (!notesParsed && booking.notes) {
+    notes._rawNotes = booking.notes; // keep the original text (audit trail)
+  }
 
   // Merge check-in register data
   notes.checkInDetails = {
@@ -118,8 +132,12 @@ export async function PATCH(req: NextRequest) {
     completedAt: new Date().toISOString(),
   };
 
+  // AUDIT FIX (R3): `bookingId` here is the booking REFERENCE (GD-XXXX) —
+  // the update used it as the Prisma id, so every save threw P2025 → 500
+  // and no check-in register data was ever persisted. Update by the
+  // looked-up record's real id.
   await db.booking.update({
-    where: { id: bookingId },
+    where: { id: booking.id },
     data: { notes: JSON.stringify(notes) },
   });
 

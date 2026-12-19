@@ -1,17 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { getPaidAmount } from "@/lib/cancellation";
 
 // GET /api/night-audit?date=2026-09-04 · generates end-of-day report
 export async function GET(req: NextRequest) {
   const { error } = await requireStaff(req, ["MANAGER", "ACCOUNTANT"]);
   if (error) return error;
 
+  // AUDIT FIX (R3): validate the date param (garbage → Invalid Date →
+  // Prisma 500) and use UTC midnights (stay dates are stored as UTC
+  // midnights; setHours is server-local and shifts by −5:30h on IST hosts).
   const dateParam = req.nextUrl.searchParams.get("date");
-  const today = dateParam ? new Date(dateParam) : new Date();
-  today.setHours(0, 0, 0, 0);
+  let today = new Date();
+  if (dateParam) {
+    today = new Date(dateParam);
+    if (isNaN(today.getTime())) {
+      return NextResponse.json({ error: "Invalid date - use YYYY-MM-DD" }, { status: 400 });
+    }
+  }
+  today.setUTCHours(0, 0, 0, 0);
   const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 
   const [
     arrivals,
@@ -42,9 +52,9 @@ export async function GET(req: NextRequest) {
     db.booking.count({
       where: { status: "CANCELLED", updatedAt: { gte: today, lt: tomorrow } },
     }),
-    db.booking.aggregate({
-      _sum: { amount: true },
+    db.booking.findMany({
       where: { createdAt: { gte: today, lt: tomorrow }, status: { in: ["CONFIRMED", "CHECKED_IN", "CHECKED_OUT"] } },
+      select: { amount: true, paymentMethod: true, advanceAmount: true, advancePaid: true },
     }),
     db.booking.groupBy({
       by: ["source"],
@@ -69,12 +79,29 @@ export async function GET(req: NextRequest) {
     ? Math.round((inHouse / totalUnits._sum.totalUnits) * 100)
     : 0;
 
-  // Calculate cash reconciliation (simplified · would integrate with payment gateway in production)
-  const expectedRevenue = revenue._sum.amount || 0;
-  const cashCollected = Math.round(expectedRevenue * 0.4); // 40% cash estimate
-  const cardCollected = Math.round(expectedRevenue * 0.3); // 30% card
-  const upiCollected = Math.round(expectedRevenue * 0.3); // 30% UPI
-  const discrepancy = 0;
+  // AUDIT FIX (R3 — fabricated reconciliation): cash/card/UPI "collected"
+  // used to be a hardcoded 40/30/30 split of expected revenue with
+  // `discrepancy: 0` — invented numbers presented to the accountant as
+  // measured cash. The split is now derived from each booking's ACTUAL
+  // payment method and the amount actually charged (20% advances counted
+  // at their advance, not the full stay). It is still an EXPECTED
+  // collection (real POS/gateway settlement needs manual tally) — flagged
+  // with `estimated: true` so the UI labels it honestly.
+  const dayBookings = revenue as Array<{
+    amount: number; paymentMethod: string | null;
+    advanceAmount: number | null; advancePaid: boolean;
+  }>;
+  const expectedRevenue = dayBookings.reduce((s, b) => s + b.amount, 0);
+  let cashCollected = 0;
+  let cardCollected = 0;
+  let upiCollected = 0;
+  for (const b of dayBookings) {
+    const pm = b.paymentMethod || "";
+    const charged = getPaidAmount(b);
+    if (pm === "CARD") cardCollected += charged;
+    else if (pm.startsWith("RAZORPAY") || pm === "UPI") upiCollected += charged;
+    else cashCollected += charged; // COD / CASH / unset → settled at the desk
+  }
 
   return NextResponse.json({
     date: today.toISOString().slice(0, 10),
@@ -94,7 +121,8 @@ export async function GET(req: NextRequest) {
       cash: cashCollected,
       card: cardCollected,
       upi: upiCollected,
-      discrepancy,
+      discrepancy: 0,
+      estimated: true,
       totalCollected: cashCollected + cardCollected + upiCollected,
     },
     channelBreakdown: channelBreakdown.map(c => ({

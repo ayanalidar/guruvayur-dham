@@ -54,7 +54,13 @@ function encrypt(plaintext: string): string {
   return Buffer.concat([iv, ciphertext, authTag]).toString("base64");
 }
 
-function decrypt(encrypted: string): string {
+/**
+ * Returns null when decryption fails (e.g. NEXTAUTH_SECRET was rotated —
+ * it is the AES master key). Returning "" previously made getSetting()
+ * treat the secret as "configured but empty", which skipped the env
+ * fallback and silently switched payment verification into demo mode.
+ */
+function decrypt(encrypted: string): string | null {
   try {
     const key = getMasterKey();
     const buf = Buffer.from(encrypted, "base64");
@@ -66,7 +72,11 @@ function decrypt(encrypted: string): string {
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     return plaintext.toString("utf8");
   } catch {
-    return "";
+    console.error(
+      `[settings] Failed to decrypt an encrypted setting (was NEXTAUTH_SECRET rotated?). ` +
+      `Falling back to process.env for this key.`,
+    );
+    return null;
   }
 }
 
@@ -87,7 +97,14 @@ export async function getSetting(key: string): Promise<string | null> {
     const row = await db.setting.findUnique({ where: { key } });
     let value: string | null = null;
     if (row && row.isSet && row.value) {
-      value = row.isSecret ? decrypt(row.value) : row.value;
+      if (row.isSecret) {
+        // decrypt() returns null on failure (rotated master key / corrupted
+        // row) → fall through to process.env instead of using "".
+        const decrypted = decrypt(row.value);
+        value = decrypted !== null && decrypted !== "" ? decrypted : null;
+      } else {
+        value = row.value;
+      }
     }
     // Fall back to process.env if DB has no value
     if (value === null) {
@@ -164,15 +181,20 @@ export async function getAllSettings(): Promise<Array<{
   updatedAt: Date;
 }>> {
   const rows = await db.setting.findMany({ orderBy: { category: "asc" } });
-  return rows.map((r) => ({
-    key: r.key,
-    value: r.isSecret && r.value ? `••••${decrypt(r.value).slice(-4)}` : r.value,
-    category: r.category,
-    label: r.label,
-    isSecret: r.isSecret,
-    isSet: r.isSet,
-    updatedAt: r.updatedAt,
-  }));
+  return rows.map((r) => {
+    const decrypted = r.isSecret && r.value ? decrypt(r.value) : null;
+    return {
+      key: r.key,
+      value: r.isSecret && r.value
+        ? `••••${(decrypted || "").slice(-4)}${decrypted === null ? " (decrypt failed)" : ""}`
+        : r.value,
+      category: r.category,
+      label: r.label,
+      isSecret: r.isSecret,
+      isSet: r.isSet,
+      updatedAt: r.updatedAt,
+    };
+  });
 }
 
 /**

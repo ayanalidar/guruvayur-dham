@@ -26,15 +26,21 @@ export async function calculateRoomPrice(
     orderBy: { priority: "desc" },
   });
 
-  const nights = Math.ceil((checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60 * 24));
+  // Normalize to UTC midnights so date keys match the availability table
+  // rows on ANY server timezone (a local-midnight key on a non-UTC server
+  // would miss availability.priceOverride lookups by 5.5h).
+  const ci = new Date(checkIn);
+  ci.setUTCHours(0, 0, 0, 0);
+  const co = new Date(checkOut);
+  co.setUTCHours(0, 0, 0, 0);
+
+  const nights = Math.ceil((co.getTime() - ci.getTime()) / (1000 * 60 * 60 * 24));
   const perNightPrices: number[] = [];
   const breakdown: PricingBreakdown[] = [];
 
   for (let i = 0; i < nights; i++) {
-    const date = new Date(checkIn);
-    date.setDate(date.getDate() + i);
-    date.setHours(0, 0, 0, 0);
-    const dayOfWeek = date.getDay();
+    const date = new Date(ci.getTime() + i * 24 * 60 * 60 * 1000);
+    const dayOfWeek = date.getUTCDay();
 
     let price = room.price;
     const applied: PricingBreakdown["appliedRules"] = [];
@@ -55,35 +61,36 @@ export async function calculateRoomPrice(
     } else {
       // Apply rules
       for (const rule of rules) {
-        let applies = false;
+        // AUDIT FIX (was: OR semantics): a rule with BOTH dayOfWeek and a
+        // date range applied on any matching weekday OUTSIDE its range
+        // (festival surge applied every Fri/Sat all year). Every predicate
+        // the rule specifies must now match (AND).
+        let applies = true;
 
         if (rule.dayOfWeek) {
           const days = rule.dayOfWeek.split(",").map((d) => parseInt(d.trim()));
-          if (days.includes(dayOfWeek)) applies = true;
+          applies = days.includes(dayOfWeek);
         }
 
-        if (rule.startDate && rule.endDate) {
-          if (date >= rule.startDate && date <= rule.endDate) applies = true;
-          else if (!rule.dayOfWeek) applies = false;
+        if (applies && rule.startDate && rule.endDate) {
+          applies = date >= rule.startDate && date <= rule.endDate;
         }
 
-        if (rule.type === "LAST_MINUTE") {
+        if (applies && rule.type === "LAST_MINUTE") {
           const today = new Date();
-          today.setHours(0, 0, 0, 0);
+          today.setUTCHours(0, 0, 0, 0);
           const diff = Math.floor((date.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-          if (diff <= 1) applies = true;
-          else if (!rule.dayOfWeek && !rule.startDate) applies = false;
+          applies = diff <= 1;
         }
 
-        if (rule.type === "EARLY_BIRD") {
+        if (applies && rule.type === "EARLY_BIRD") {
           const today = new Date();
-          today.setHours(0, 0, 0, 0);
+          today.setUTCHours(0, 0, 0, 0);
           const diff = Math.floor((date.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-          if (diff >= 30) applies = true;
-          else if (!rule.dayOfWeek && !rule.startDate) applies = false;
+          applies = diff >= 30;
         }
 
-        if (rule.roomType && rule.roomType !== room.type) applies = false;
+        if (applies && rule.roomType && rule.roomType !== room.type) applies = false;
 
         if (applies) {
           const before = price;
@@ -133,7 +140,13 @@ export async function validateCoupon(code: string, bookingAmount: number): Promi
     return { valid: false, message: "This coupon is no longer active", discount: 0 };
   }
   const now = new Date();
-  if (now < coupon.validFrom || now > coupon.validTo) {
+  // AUDIT FIX: validTo is a DATE (admins pick "2026-12-31"), stored as UTC
+  // midnight. The old `now > validTo` killed the coupon at 00:00:01 on its
+  // LAST valid day. Treat validTo as inclusive through the end of that day
+  // (UTC+24h covers the full IST day too: IST is ahead of UTC).
+  const validFromStart = coupon.validFrom;
+  const validToEnd = new Date(coupon.validTo.getTime() + 24 * 60 * 60 * 1000 - 1);
+  if (now < validFromStart || now > validToEnd) {
     return { valid: false, message: "Coupon has expired or not yet valid", discount: 0 };
   }
   if (coupon.usageLimit > 0 && coupon.usedCount >= coupon.usageLimit) {
@@ -221,6 +234,9 @@ export async function checkEarlyBirdCampaign(checkIn: Date): Promise<{ active: b
       bookingWindowStart: { lte: today },
       bookingWindowEnd: { gte: today },
     },
+    // AUDIT FIX: no orderBy → overlapping active campaigns picked
+    // non-deterministically per request. Newest first is deterministic.
+    orderBy: { createdAt: "desc" },
   });
   if (!campaign) return { active: false, discountPercent: 0 };
   if (checkIn >= campaign.startDate && checkIn <= campaign.endDate) {

@@ -64,24 +64,27 @@ export async function POST(req: NextRequest) {
   }
 
   const dryRun = req.nextUrl.searchParams.get("dryRun") === "1";
-  const hoursParam = req.nextUrl.searchParams.get("hours");
-  const hoursAgo = hoursParam ? parseFloat(hoursParam) : 2;
 
-  // Calculate the checkout window: bookings that checked out ~2 hours ago
-  // We use a 15-minute buffer so the cron can run every 15 min without
-  // missing any bookings.
+  // AUDIT FIX (funnel could never fire):
+  //  (a) checkOut is stored as a UTC MIDNIGHT (date-only) by every booking
+  //      path, but the old filter looked for checkouts inside a 15-minute
+  //      mid-day slice — a UTC midnight NEVER falls in it → 0 matches, 0
+  //      review requests, forever.
+  //  (b) "COMPLETED" is not a valid status (the schema uses CHECKED_OUT).
+  // The window is now "checkOut falls on TODAY's UTC date" (the cron runs
+  // 13:00 IST — 2h after the 11:00 IST checkout, as originally designed).
   const now = new Date();
-  const windowStart = new Date(now.getTime() - hoursAgo * 60 * 60 * 1000 - 15 * 60 * 1000);
-  const windowEnd = new Date(now.getTime() - hoursAgo * 60 * 60 * 1000);
+  const todayStart = new Date(now);
+  todayStart.setUTCHours(0, 0, 0, 0);
+  const tomorrowStart = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000);
 
-  // Find bookings that checked out in this window and are CONFIRMED/COMPLETED
   const eligibleBookings = await db.booking.findMany({
     where: {
       checkOut: {
-        gte: windowStart,
-        lte: windowEnd,
+        gte: todayStart,
+        lt: tomorrowStart,
       },
-      status: { in: ["CONFIRMED", "COMPLETED"] },
+      status: { in: ["CONFIRMED", "CHECKED_IN", "CHECKED_OUT"] },
     },
   });
 
@@ -194,9 +197,8 @@ Guruvayur Dham Team 🙏`;
 
   return NextResponse.json({
     window: {
-      start: windowStart.toISOString(),
-      end: windowEnd.toISOString(),
-      hoursAfterCheckout: hoursAgo,
+      start: todayStart.toISOString(),
+      end: tomorrowStart.toISOString(),
     },
     totalEligible: eligibleBookings.length,
     sent: sentCount,

@@ -33,10 +33,26 @@ const SECTIONS = [
   { key: "settings", label: "System Settings", icon: Settings, route: "/admin/system" },
   // Sections below don't have their own page yet — shown as "coming soon"
   { key: "crm", label: "CRM (soon)", icon: Users },
-  { key: "housekeeping", label: "Housekeeping (soon)", icon: BedDouble },
+  { key: "housekeeping", label: "Housekeeping", icon: BedDouble },
   { key: "kitchen", label: "Kitchen", icon: Utensils, route: "/kitchen" },
-  { key: "blog", label: "Blog (soon)", icon: BookOpen },
-  { key: "invoices", label: "Invoices (soon)", icon: Receipt },
+  { key: "blog", label: "Blog CMS", icon: BookOpen },
+  { key: "invoices", label: "Invoices", icon: Receipt },
+  // AUDIT FIX (R3): these sections had fully-built UIs but NO tab in
+  // SECTIONS — night audit, exports, notifications, performance, pooja
+  // bookings, pricing rules, gallery CMS, maintenance and rate-limit
+  // management were unreachable dead code (waiting-list PATCH also had no
+  // caller). Tabs added.
+  { key: "poojas", label: "Pooja Bookings", icon: Flame },
+  { key: "pricing", label: "Pricing Rules", icon: Tag },
+  { key: "agents", label: "Travel Agents", icon: Users },
+  { key: "gallery", label: "Gallery CMS", icon: Image },
+  { key: "maintenance", label: "Maintenance", icon: Settings },
+  { key: "audit", label: "Night Audit", icon: ShieldCheck },
+  { key: "exports", label: "Exports", icon: FileText },
+  { key: "notifications", label: "Notifications", icon: Radio },
+  { key: "performance", label: "Performance", icon: TrendingUp },
+  { key: "blog-schedule", label: "Blog Scheduler", icon: BookOpen },
+  { key: "rate-limit", label: "Rate Limits", icon: ShieldCheck },
   { key: "reviews", label: "Reviews", icon: Star },
   { key: "analytics", label: "Analytics", icon: TrendingUp },
   { key: "influencers", label: "Influencers", icon: Users, route: "/influencer" },
@@ -219,11 +235,15 @@ function HousekeepingSection() {
   };
   useEffect(() => { load(); }, []);
   const updateStatus = async (roomNumber: string, status: string) => {
-    await fetch("/api/housekeeping", {
+    // AUDIT FIX (R3): the response was never checked — a 401/404/500 still
+    // toasted "marked as …" and staff believed the room was cleaned.
+    const r = await fetch("/api/housekeeping", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ roomNumber, status }),
     });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || `Failed to update room ${roomNumber}`); return; }
     toast.success(`Room ${roomNumber} marked as ${status}`);
     load();
   };
@@ -287,11 +307,14 @@ function KitchenSection() {
   };
   useEffect(() => { load(); }, []);
   const updateStatus = async (id: string, status: string) => {
-    await fetch("/api/kitchen-orders", {
+    // AUDIT FIX (R3): check the response before toasting success.
+    const r = await fetch("/api/kitchen-orders", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id, status }),
     });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || `Failed to update order`); return; }
     toast.success(`Order status → ${status}`);
     load();
   };
@@ -608,12 +631,20 @@ function InvoicesSection() {
     setInvoice(j.invoice);
   };
   const saveInvoice = async () => {
-    await fetch("/api/invoice", {
+    // AUDIT FIX (R3): PATCH now persists the global invoice fields (hotel
+    // name, GSTIN, terms, …) — the toast reflects what was actually saved.
+    const r = await fetch("/api/invoice", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(invoice),
     });
-    toast.success("Invoice saved · ready for PDF/print");
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || "Save failed"); return; }
+    toast.success(
+      j.persistedGlobalFields?.length
+        ? "Invoice details saved · hotel name/GSTIN/terms now apply to all invoices"
+        : "Preview only · guest and item fields come from the booking record",
+    );
   };
   return (
     <div>
@@ -691,11 +722,24 @@ function Field({ label, value, onChange }: any) {
 /* ============ NIGHT AUDIT ============ */
 function AuditSection() {
   const [audit, setAudit] = useState<any>(null);
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  // AUDIT FIX (R3): local calendar date (en-CA = YYYY-MM-DD), not UTC —
+  // between 00:00–05:30 IST the UTC date is still yesterday.
+  const [date, setDate] = useState(new Date().toLocaleDateString("en-CA"));
   useEffect(() => {
     fetch(`/api/night-audit?date=${date}`, { cache: "no-store" }).then(r => r.json()).then(setAudit);
   }, [date]);
   if (!audit) return <div className="py-12 text-center text-sm text-ivory/50">Loading audit…</div>;
+  // AUDIT FIX (R3): the night-audit API is MANAGER/ACCOUNTANT-only — other
+  // roles got `{ error }` and this component crashed on
+  // `audit.summary.arrivals`. Show a clear message instead.
+  if (!audit?.summary || audit?.error) {
+    return (
+      <div className="py-12 text-center">
+        <p className="text-sm text-ivory/60">{audit?.error || "Night audit unavailable."}</p>
+        <p className="mt-1 text-xs text-ivory/40">Requires MANAGER or ACCOUNTANT role.</p>
+      </div>
+    );
+  }
   return (
     <div>
       <h2 className="font-serif text-2xl text-ivory">Night Audit Report</h2>
@@ -719,7 +763,7 @@ function AuditSection() {
         ))}
       </div>
       <div className="mt-6 rounded-xl border border-champagne/10 bg-ink/50 p-4">
-        <p className="font-serif text-lg text-ivory">Revenue Reconciliation</p>
+        <p className="font-serif text-lg text-ivory">Revenue Reconciliation {audit.revenue?.estimated ? <span className="ml-1 text-[10px] font-sans uppercase tracking-wider text-amber-300">(estimated from payment methods — verify against POS/gateway)</span> : null}</p>
         <div className="mt-3 space-y-1 text-sm">
           <p className="flex justify-between text-ivory/70"><span>Expected Revenue</span><span className="text-gold-foil">₹{audit.revenue.expected.toLocaleString("en-IN")}</span></p>
           <p className="flex justify-between text-ivory/70"><span>Cash Collected</span><span>₹{audit.revenue.cash.toLocaleString("en-IN")}</span></p>
@@ -1801,7 +1845,9 @@ function StaffSection() {
               <p className="text-xs text-ivory/50">{s.email} · {s.phone || "no phone"}</p>
             </div>
             <span className={cn("rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider", roleColors[s.role])}>{s.role}</span>
-            <span className="font-mono text-xs text-champagne">PIN: {s.pin}</span>
+            {/* AUDIT FIX (R3): the API intentionally omits `pin` — the
+                "PIN: {s.pin}" label always rendered empty. Removed. */}
+            {s.lastLoginAt && <span className="text-[10px] text-ivory/40">last login {new Date(s.lastLoginAt).toLocaleDateString("en-IN")}</span>}
           </div>
         ))}
       </div>
@@ -1921,8 +1967,11 @@ function TodaysMovementsCard() {
     // For "today" we use the start-of-day for both - the API does gte/lte
     // on checkIn, so a single today date catches all bookings checking in
     // today. (Check-outs are fetched in a second pass below.)
+    // AUDIT FIX (R3): `toISOString()` is the UTC date — for IST staff
+    // working 00:00–05:30 "Today's Check-ins" showed YESTERDAY's list.
+    // Use the local calendar date (YYYY-MM-DD) like ReservationCalendar.
     const today = new Date();
-    const iso = today.toISOString().slice(0, 10);
+    const iso = today.toLocaleDateString("en-CA");
 
     // (a) Bookings whose checkIn == today (today's check-ins).
     fetch(`/api/bookings?from=${iso}&to=${iso}`, { cache: "no-store" })
@@ -1949,7 +1998,7 @@ function TodaysMovementsCard() {
   }, []);
 
   // Split into check-ins (checkIn == today).
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = new Date().toLocaleDateString("en-CA");
   const checkIns = bookings.filter(b => new Date(b.checkIn).toISOString().slice(0, 10) === todayStr);
 
   return (

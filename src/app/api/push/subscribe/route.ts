@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { rateLimit } from "@/lib/rate-limiter";
-import { getUserFromRequest } from "@/lib/auth";
+import { getUserFromRequest, requireUser } from "@/lib/auth";
 
 /**
  * POST /api/push/subscribe
@@ -69,6 +69,13 @@ export async function POST(req: NextRequest) {
  * Removes a subscription
  */
 export async function DELETE(req: NextRequest) {
+  // AUDIT FIX: unauthenticated + unthrottled — anyone could delete arbitrary
+  // push subscriptions (killing notification delivery for other users).
+  const { error } = await requireUser(req);
+  if (error) return error;
+  const rl = await rateLimit(req, { window: 60, max: 20, key: "push-unsubscribe" });
+  if (!rl.ok) return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+
   const endpoint = req.nextUrl.searchParams.get("endpoint");
   if (!endpoint) return NextResponse.json({ error: "endpoint required" }, { status: 400 });
 

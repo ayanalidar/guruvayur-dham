@@ -71,11 +71,15 @@ export default function SettingsPage() {
     if (editForm.apiEndpoint) data.apiEndpoint = editForm.apiEndpoint;
     if (editForm.webhookUrl) data.webhookUrl = editForm.webhookUrl;
 
-    await fetch("/api/channel-config", {
+    // AUDIT FIX (R3): the response was never checked — 403s (wrong role)
+    // and 400s toasted "API credentials saved".
+    const r = await fetch("/api/channel-config", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id, data }),
     });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || `Save failed (${r.status})`); return; }
     toast.success("API credentials saved");
     setEditingId(null);
     setEditForm({ apiKey: "", apiSecret: "", hotelId: "", apiEndpoint: "", webhookUrl: "" });
@@ -97,7 +101,9 @@ export default function SettingsPage() {
 
   const deleteConfig = async (id: string) => {
     if (!confirm("Remove this channel partner?")) return;
-    await fetch(`/api/channel-config?id=${id}`, { method: "DELETE" });
+    const r = await fetch(`/api/channel-config?id=${id}`, { method: "DELETE" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || `Remove failed (${r.status})`); return; }
     toast.success("Channel removed");
     load();
   };

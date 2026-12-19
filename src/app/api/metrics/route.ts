@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { rateLimit } from "@/lib/rate-limiter";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 
@@ -88,10 +90,27 @@ export async function GET(req: NextRequest) {
  * Receive Core Web Vitals from the browser
  * body: { page, lcp?, fid?, cls?, ttfb?, fcp?, connection? }
  */
-export async function POST(req: NextRequest) {
-  const { page, lcp, fid, cls, ttfb, fcp, connection } = await req.json();
+const MetricSchema = z.object({
+  page: z.string().min(1).max(200),
+  lcp: z.coerce.number().optional(),
+  fid: z.coerce.number().optional(),
+  cls: z.coerce.number().optional(),
+  ttfb: z.coerce.number().optional(),
+  fcp: z.coerce.number().optional(),
+  connection: z.string().max(50).optional(),
+});
 
-  if (!page) return NextResponse.json({ error: "page required" }, { status: 400 });
+export async function POST(req: NextRequest) {
+  // AUDIT FIX: unvalidated, unthrottled public write (unbounded page string,
+  // partial session-token capture into the DB).
+  const rl = await rateLimit(req, { window: 60, max: 30, key: "metrics" });
+  if (!rl.ok) return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+
+  const parsed = MetricSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid input" }, { status: 400 });
+  }
+  const { page, lcp, fid, cls, ttfb, fcp, connection } = parsed.data;
 
   const metric = await db.performanceMetric.create({
     data: {

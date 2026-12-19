@@ -5,6 +5,11 @@ import { NextRequest, NextResponse } from "next/server";
 export async function GET(req: NextRequest) {
   const dateParam = req.nextUrl.searchParams.get("date");
   const date = dateParam ? new Date(dateParam) : new Date();
+  // AUDIT FIX (R3): a garbage ?date produced NaN month indexes → TypeError
+  // 500. Validate and 400 instead.
+  if (isNaN(date.getTime())) {
+    return NextResponse.json({ error: "Invalid date - use YYYY-MM-DD" }, { status: 400 });
+  }
   const month = date.getMonth();
 
   // Mathura climate patterns by month
@@ -46,7 +51,9 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     location: "Mathura, Uttar Pradesh, India",
-    coordinates: { lat: 10.5945, lng: 76.0424 },
+    // AUDIT FIX (R3): these were Guruvayur (Kerala) coordinates — the
+    // property and its weather are in MATHURA, Uttar Pradesh.
+    coordinates: { lat: 27.4924, lng: 77.69 },
     current: isToday ? {
       temp,
       condition: season.rain > 60 ? "Rainy" : season.rain > 30 ? "Showers" : season.tempRange[1] > 34 ? "Hot" : "Pleasant",

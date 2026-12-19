@@ -26,20 +26,38 @@ export default function AdminPoojas() {
   const startEdit = (p: any) => { setEditing(p); setForm({ name: p.name, price: p.price, duration: p.duration || "", description: p.description || "", prasadam: p.prasadam || "", image: p.image || "", significance: p.significance || "", active: p.active }); setShowForm(true); };
   const startNew = () => { setEditing(null); setForm({ name: "", price: 51, duration: "15 min", description: "", prasadam: "", image: "", significance: "", active: true }); setShowForm(true); };
 
+  // AUDIT FIX (R3): delete sent { id } in the BODY while the API read the
+  // QUERY STRING → every delete 400'd while toasting "Deleted". Mutations
+  // now check responses before toasting.
   const save = async () => {
     try {
       if (editing) {
-        await fetch("/api/poojas-admin", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: editing.id, data: form }) });
+        const r = await fetch("/api/poojas-admin", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: editing.id, data: form }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.error) { toast.error(j.error || `Update failed (${r.status})`); return; }
         toast.success("Pooja updated");
       } else {
-        await fetch("/api/poojas-admin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) });
+        const r = await fetch("/api/poojas-admin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.error) { toast.error(j.error || `Create failed (${r.status})`); return; }
         toast.success("Pooja created");
       }
       setShowForm(false); setEditing(null); load();
     } catch { toast.error("Failed"); }
   };
-  const del = async (id: string) => { if (!confirm("Delete this pooja?")) return; await fetch("/api/poojas-admin", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }); toast.success("Deleted"); load(); };
-  const toggle = async (id: string, active: boolean) => { await fetch("/api/poojas-admin", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, data: { active: !active } }) }); load(); };
+  const del = async (id: string) => {
+    if (!confirm("Delete this pooja?")) return;
+    const r = await fetch(`/api/poojas-admin?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || `Delete failed (${r.status})`); return; }
+    toast.success("Deleted"); load();
+  };
+  const toggle = async (id: string, active: boolean) => {
+    const r = await fetch("/api/poojas-admin", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, data: { active: !active } }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || "Toggle failed"); return; }
+    load();
+  };
 
   return (
     <div className="animate-page-reveal">

@@ -15,10 +15,14 @@ export default function BlogPostPage({ slug }: { slug: string }) {
   const cmsPosts = useCMSList<BlogPostItem>("blogPosts", []);
   const allPosts: BlogPost[] = cmsPosts.length > 0 ? cmsPosts.map(mapBlogPost) : BLOG_POSTS;
 
-  const post = allPosts.find((p) => p.slug === slug) || allPosts[0] || {
+  // AUDIT FIX (R3): unknown slugs silently rendered the FIRST post under a
+  // random article's URL (bad UX + SEO). Show a real not-found state instead.
+  const matchedPost = allPosts.find((p) => p.slug === slug);
+  const post: BlogPost = matchedPost || {
     slug: "", title: "Post not found", excerpt: "", category: "",
     readTime: "", date: "", image: "", content: [] as string[],
   };
+  const notFound = !matchedPost;
   const related = allPosts.filter((p) => p.slug !== post.slug).slice(0, 3);
 
   // JSON-LD Article schema - Google rich results for articles
@@ -39,9 +43,22 @@ export default function BlogPostPage({ slug }: { slug: string }) {
     },
     mainEntityOfPage: {
       "@type": "WebPage",
-      "@id": `https://www.guruvayurdham.co.in/#/blog/${post.slug}`,
+      "@id": `https://www.guruvayurdham.co.in/blog/${post.slug}`,
     },
   };
+
+  // AUDIT FIX (R3): unknown slug → real 404-style state.
+  if (notFound) {
+    return (
+      <div className="animate-page-reveal min-h-[70vh] grid place-items-center bg-ink px-4 pt-24">
+        <div className="text-center">
+          <h2 className="font-serif text-3xl text-ivory">Post Not Found</h2>
+          <p className="mt-2 text-sm text-ivory/60">This article may have been moved or removed. Explore our latest posts instead.</p>
+          <button onClick={() => navigate("/blog")} className="btn-luxe mt-6">Back to the Blog</button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="animate-page-reveal">
@@ -183,7 +200,10 @@ export default function BlogPostPage({ slug }: { slug: string }) {
             <p className="font-serif text-2xl text-ivory">Ready to plan your Mathura pilgrimage?</p>
             <p className="mt-2 text-sm text-ivory/60">Book your luxury stay with us · 2 minutes from Mathura Junction railway station.</p>
             <div className="mt-5 flex justify-center">
-              <MagneticButton href="#/book">
+              {/* AUDIT FIX (R3): href="#/book" only changed the URL fragment
+                  — the History-API router never rendered the booking page, so
+                  the blog's main CTA was a dead link. */}
+              <MagneticButton onClick={() => navigate("/book")}>
                 Book Now
               </MagneticButton>
             </div>

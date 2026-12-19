@@ -66,11 +66,16 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   // Auth: either staff OR cron secret (multiple methods for compat)
-  const expectedCronSecret = process.env.CRON_SECRET;
+  // AUDIT FIX: read the secret via getSetting() (DB first, env fallback) —
+  // cron-master and the admin UI store it in the encrypted Setting table,
+  // so an env-only read here made legit cron imports 401 (and failed open
+  // when env was unset... on this route it failed closed, but the two
+  // sources had drifted apart).
+  const expectedCronSecret = await getSetting("CRON_SECRET");
   const headerSecret = req.headers.get("x-cron-secret") || "";
   const bearerToken = (req.headers.get("authorization") || "").replace("Bearer ", "");
   const queryKey = req.nextUrl.searchParams.get("key") || "";
-  const isCron = expectedCronSecret && (
+  const isCron = !!expectedCronSecret && (
     headerSecret === expectedCronSecret ||
     bearerToken === expectedCronSecret ||
     queryKey === expectedCronSecret
@@ -87,7 +92,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, message: "iCal sync disabled", imported: 0 });
   }
 
-  const results: Array<{ ota: string; status: string; imported: number; skipped: number; error?: string }> = [];
+  const results: Array<{ ota: string; status: string; imported: number; skipped: number; error?: string; skipReasons?: string[] }> = [];
   let totalImported = 0;
   let totalSkipped = 0;
 
@@ -111,6 +116,7 @@ export async function POST(req: NextRequest) {
       const events = parseICalEvents(icalText);
       let imported = 0;
       let skipped = 0;
+      const skipReasons: string[] = [];
 
       for (const event of events) {
         // Dedup: check if a booking with this OTA reference already exists
@@ -157,48 +163,87 @@ export async function POST(req: NextRequest) {
         const roomSlug = matchRoomType(event.summary || "");
 
         // Find the room
-        let room = roomSlug
+        const room = roomSlug
           ? await db.room.findUnique({ where: { slug: roomSlug } })
           : null;
 
-        // If no room match, use the first room as fallback
-        if (!room) {
-          room = await db.room.findFirst({ where: { active: true } });
-        }
-
+        // AUDIT FIX (random-room fallback): when the summary didn't match a
+        // known room type, the import booked the event on the FIRST active
+        // room — blocking the wrong inventory and creating phantom PENDING
+        // bookings staff had to untangle. Unmatched events are now skipped
+        // and reported for manual review.
         if (!room) {
           skipped++;
+          skipReasons.push(
+            `Unmatched room type for "${(event.summary || "").slice(0, 60)}" — booking NOT imported, assign manually`,
+          );
           continue;
         }
 
-        // Create a PENDING booking (staff must confirm)
+        // Create a PENDING booking (staff must confirm) AND block the
+        // inventory in the SAME transaction.
+        // AUDIT FIX (R3 overbooking window): imported PENDING bookings used
+        // to decrement NOTHING — until staff manually confirmed, the website,
+        // walk-in and channel paths could sell the same room the OTA had
+        // already sold. The import now blocks every night atomically
+        // (missing row = fully available; conditional decrement can't go
+        // negative). If the room is genuinely sold out the event is skipped
+        // and reported for manual reconciliation instead of double-booking.
         const ref = `IC-${Date.now().toString(36).toUpperCase()}-${imported}`;
-        await db.booking.create({
-          data: {
-            reference: ref,
-            roomId: room.id,
-            guestName: event.summary?.replace(/^.*?-\s*/, "").trim() || "OTA Guest",
-            guestPhone: "pending",
-            guestEmail: null,
-            checkIn: checkInDate,
-            checkOut: checkOutDate,
-            nights,
-            guests: 2,
-            amount: room.price * nights,
-            status: "PENDING",
-            source: ota.source,
-            channelBookingId,
-            notes: JSON.stringify({
-              importedFrom: ota.label,
-              icalUID: event.uid,
-              icalSummary: event.summary,
-              autoImported: true,
-              staffMustReview: true,
-            }),
-          },
-        });
-
-        imported++;
+        try {
+          await db.$transaction(
+            async (tx) => {
+              const stayDates = Array.from(
+                { length: nights },
+                (_, i) => new Date(checkInDate.getTime() + i * 24 * 60 * 60 * 1000),
+              );
+              await tx.availability.createMany({
+                data: stayDates.map((d) => ({ roomId: room.id, date: d, available: room.totalUnits })),
+                skipDuplicates: true,
+              });
+              for (const d of stayDates) {
+                const res = await tx.availability.updateMany({
+                  where: { roomId: room.id, date: d, available: { gt: 0 } },
+                  data: { available: { decrement: 1 }, lockedBy: ref },
+                });
+                if (res.count === 0) {
+                  throw new Error(`ROOM_SOLD_OUT on ${d.toISOString().slice(0, 10)}`);
+                }
+              }
+              await tx.booking.create({
+                data: {
+                  reference: ref,
+                  roomId: room.id,
+                  guestName: event.summary?.replace(/^.*?-\s*/, "").trim() || "OTA Guest",
+                  guestPhone: "pending",
+                  guestEmail: null,
+                  checkIn: checkInDate,
+                  checkOut: checkOutDate,
+                  nights,
+                  guests: 2,
+                  amount: room.price * nights,
+                  status: "PENDING",
+                  source: ota.source,
+                  channelBookingId,
+                  notes: JSON.stringify({
+                    importedFrom: ota.label,
+                    icalUID: event.uid,
+                    icalSummary: event.summary,
+                    autoImported: true,
+                    staffMustReview: true,
+                  }),
+                },
+              });
+            },
+            { timeout: 20000 },
+          );
+          imported++;
+        } catch (txErr: any) {
+          skipped++;
+          skipReasons.push(
+            `${ota.label} event ${String(channelBookingId).slice(0, 40)}: ${txErr?.message || "import failed"} — NOT imported, reconcile manually`,
+          );
+        }
       }
 
       totalImported += imported;
@@ -208,6 +253,7 @@ export async function POST(req: NextRequest) {
         status: imported > 0 ? "imported" : "no_new",
         imported,
         skipped,
+        ...(skipReasons.length > 0 ? { skipReasons } : {}),
       });
     } catch (e: any) {
       results.push({
@@ -269,14 +315,16 @@ function parseICalDate(dateStr: string): Date | null {
     const y = parseInt(dateStr.slice(0, 4));
     const m = parseInt(dateStr.slice(4, 6)) - 1;
     const d = parseInt(dateStr.slice(6, 8));
-    return new Date(y, m, d);
+    // AUDIT FIX (R3 TZ): Date.UTC, not local midnight — on a non-UTC server
+    // the local constructor shifted imported stay dates by the UTC offset.
+    return new Date(Date.UTC(y, m, d));
   }
   // Timed format: 20261115T120000Z
   if (/^\d{8}T\d{6}Z?$/.test(dateStr)) {
     const y = parseInt(dateStr.slice(0, 4));
     const m = parseInt(dateStr.slice(4, 6)) - 1;
     const d = parseInt(dateStr.slice(6, 8));
-    return new Date(y, m, d);
+    return new Date(Date.UTC(y, m, d));
   }
   return null;
 }

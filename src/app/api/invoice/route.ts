@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requireStaff, getUserFromRequest } from "@/lib/auth";
+import { buildInvoiceData } from "@/lib/invoice";
 
 /**
  * GET /api/invoice?bookingId=xxx
@@ -11,6 +12,13 @@ import { requireStaff, getUserFromRequest } from "@/lib/auth";
  * - Guests can view only invoices for bookings whose guestPhone matches their
  *   own user.phone. This prevents IDOR - without this check, anyone passing
  *   any bookingId could retrieve the guest's name, phone, email, and amount.
+ *
+ * AUDIT FIX (GST mismatch): this route used to hardcode CGST 6% + SGST 6%,
+ * a FAKE GSTIN (32ABCDE1234F1Z5 — a Kerala code, this property is in UP) and
+ * its own "INV-{reference}" numbering — the same booking produced DIFFERENT
+ * totals here vs the PDF path. It now delegates to buildInvoiceData, the
+ * single source of truth (settings-driven GST rates + real GSTIN + the
+ * sequential DB invoice number).
  */
 export async function GET(req: NextRequest) {
   const bookingId = req.nextUrl.searchParams.get("bookingId");
@@ -39,41 +47,45 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // Build invoice data · every field is editable in the admin invoice generator
+  // Build invoice data via the shared single source of truth.
+  const data = await buildInvoiceData(bookingId);
+  if (!data) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+
   const invoice = {
-    invoiceNumber: `INV-${booking.reference}`,
-    invoiceDate: new Date().toISOString().slice(0, 10),
-    dueDate: new Date(booking.checkIn).toISOString().slice(0, 10),
+    invoiceNumber: data.invoiceNumber,
+    invoiceDate: data.invoiceDate,
+    dueDate: data.dueDate,
     // From
-    fromName: "Guruvayur Dham",
-    fromAddress: "Mata Pathwari Mandir, Natwar Nagar, Dholi Pyau, Mathura 281001",
-    fromPhone: "+91-90908 20208",
-    fromEmail: "bookings@guruvayurdham.co.in",
-    fromGST: "32ABCDE1234F1Z5",
+    fromName: data.fromName,
+    fromAddress: data.fromAddress,
+    fromPhone: data.fromPhones,
+    fromEmail: data.fromEmail,
+    fromGST: data.fromGSTIN,
     // To
-    toName: booking.guestName,
-    toAddress: "",
-    toPhone: booking.guestPhone,
-    toEmail: booking.guestEmail || "",
-    toGST: "",
+    toName: data.toName,
+    toAddress: data.toAddress,
+    toPhone: data.toPhone,
+    toEmail: data.toEmail,
+    toGST: data.toGSTIN,
     // Items
     items: [
       {
         description: `${booking.room.name} · ${booking.nights} night(s)`,
         hsn: "996331",
         qty: booking.nights,
-        rate: Math.round(booking.amount / booking.nights),
+        rate: booking.nights > 0 ? Math.round(booking.amount / booking.nights) : booking.amount,
         amount: booking.amount,
       },
     ],
     subtotal: booking.amount,
-    cgstRate: 6,
-    sgstRate: 6,
-    cgst: Math.round(booking.amount * 0.06),
-    sgst: Math.round(booking.amount * 0.06),
-    total: Math.round(booking.amount * 1.12),
+    cgstRate: data.cgstRate,
+    sgstRate: data.sgstRate,
+    cgst: data.cgstAmount,
+    sgst: data.sgstAmount,
+    total: data.grandTotal,
     notes: "Thank you for choosing Guruvayur Dham. All amounts in INR.",
     terms: "Payment due on check-out. Cancellation as per booking policy.",
+    ...(data.bookingStatus === "CANCELLED" ? { cancelled: true } : {}),
   };
 
   return NextResponse.json({ invoice, booking });
@@ -81,13 +93,56 @@ export async function GET(req: NextRequest) {
 
 /**
  * PATCH /api/invoice · save edited invoice (staff only - admin invoice generator).
+ *
+ * AUDIT FIX (R3 — fake save): this handler used to just ECHO the body with
+ * `saved: true` — nothing was persisted, yet the UI toasted "Invoice
+ * saved · ready for PDF/print" and every edit was silently lost. The
+ * GLOBAL invoice fields the editor changes (hotel name, GSTIN, terms, …)
+ * are now persisted to the invoice.* ContentBlocks that buildInvoiceData()
+ * reads — so they take effect on every invoice PDF from now on.
+ * Per-booking fields (guest name, items, totals) are derived from booking
+ * data and are returned unchanged for preview; the response says so.
  */
 export async function PATCH(req: NextRequest) {
-  const { error } = await requireStaff(req);
+  const { session, error } = await requireStaff(req);
   if (error) return error;
 
-  const body = await req.json();
-  // In production, this would save to an Invoice table.
-  // For now, just echo back the edited invoice for PDF generation.
-  return NextResponse.json({ invoice: body, saved: true });
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  // Persist global invoice settings from the editor's From-side fields.
+  const globalMappings: Array<{ field: string; key: string; label: string }> = [
+    { field: "fromName", key: "invoice.hotelName", label: "Invoice · Hotel Name" },
+    { field: "fromGST", key: "invoice.gstin", label: "Invoice · Hotel GSTIN" },
+    { field: "fromAddress", key: "invoice.address", label: "Invoice · Hotel Address" },
+    { field: "fromPhone", key: "invoice.phones", label: "Invoice · Hotel Phones" },
+    { field: "fromEmail", key: "invoice.email", label: "Invoice · Hotel Email" },
+    { field: "terms", key: "invoice.terms", label: "Invoice · Terms & Conditions" },
+  ];
+  const savedKeys: string[] = [];
+  for (const m of globalMappings) {
+    const value = body?.[m.field];
+    if (typeof value === "string" && value.trim().length > 0) {
+      await db.contentBlock.upsert({
+        where: { key: m.key },
+        create: { key: m.key, value, category: "invoice", label: m.label },
+        update: { value },
+      });
+      savedKeys.push(m.key);
+    }
+  }
+
+  return NextResponse.json({
+    invoice: body,
+    saved: true,
+    persistedGlobalFields: savedKeys,
+    note:
+      "Global invoice details (hotel name, GSTIN, address, phones, email, terms) are saved and apply to all invoices. " +
+      "Guest and item fields are generated from the booking record — edit the booking itself to change them.",
+    updatedBy: session?.user?.name || "staff",
+  });
 }

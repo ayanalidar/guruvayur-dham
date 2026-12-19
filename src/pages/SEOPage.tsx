@@ -109,7 +109,7 @@ export default function SEOPage({ slug }: { slug: string }) {
         addressRegion: "Uttar Pradesh",
         addressCountry: "IN",
       },
-      url: `${baseUrl}/#/${page.slug}`,
+      url: `${baseUrl}/${page.slug}`,
     };
   } else {
     jsonLdData = {
@@ -280,8 +280,10 @@ export default function SEOPage({ slug }: { slug: string }) {
                       View Rooms & Prices
                       <ArrowRight className="h-4 w-4" />
                     </button>
+                    {/* AUDIT FIX (R3): "#/book" never routed under the
+                        History router — /book is the real clean URL. */}
                     <a
-                      href="#/book"
+                      href="/book"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="btn-ghost-luxe w-full text-sm"
@@ -346,7 +348,9 @@ export default function SEOPage({ slug }: { slug: string }) {
             <button onClick={() => navigate("/rooms")} className="btn-luxe text-sm">
               View All Rooms
             </button>
-            <MagneticButton href="#/book">
+            {/* AUDIT FIX (R3): was a dead "#/book" link mislabeled
+                "WhatsApp Us" — now an actual WhatsApp deep link. */}
+            <MagneticButton href="https://wa.me/919090820208" variant="ghost">
               <MessageCircle className="h-4 w-4" /> WhatsApp Us
             </MagneticButton>
           </div>

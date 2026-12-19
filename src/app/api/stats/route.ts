@@ -8,11 +8,11 @@ export async function GET(req: NextRequest) {
   if (error) return error;
 
   const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  today.setUTCHours(0, 0, 0, 0);
   const next7 = new Date(today);
-  next7.setDate(next7.getDate() + 7);
+  next7.setUTCDate(next7.getUTCDate() + 7);
   const next30 = new Date(today);
-  next30.setDate(next30.getDate() + 30);
+  next30.setUTCDate(next30.getUTCDate() + 30);
 
   const [
     totalRooms,
@@ -37,16 +37,29 @@ export async function GET(req: NextRequest) {
   ]);
 
   // Live availability · count rooms available today
-  const todayAv = await db.availability.findMany({
-    where: { date: today },
-    include: { room: { select: { slug: true, name: true, type: true, totalUnits: true } } },
+  // AUDIT FIX (R3 — 100% occupancy on an empty hotel): availability rows are
+  // created lazily by booking paths — a room that was never booked on a
+  // date has NO row, which the old sum treated as "0 units available",
+  // showing 100% occupancy for a completely empty property. Missing rows
+  // now default to the room's full totalUnits (the same semantics as
+  // /api/availability and every booking path).
+  const activeRoomRows = await db.room.findMany({
+    where: { active: true },
+    select: { id: true, slug: true, name: true, type: true, totalUnits: true },
   });
-  const liveAvailability = todayAv.filter((a) => a.available > 0).map((a) => ({
-    room: a.room,
-    available: a.available,
-  }));
-  const totalUnitsAvailable = todayAv.reduce((sum, a) => sum + a.available, 0);
-  const totalUnits = await db.room.aggregate({ _sum: { totalUnits: true } });
+  const todayAv = await db.availability.findMany({
+    where: { date: today, roomId: { in: activeRoomRows.map((r) => r.id) } },
+    select: { roomId: true, available: true },
+  });
+  const availableByRoom = new Map(todayAv.map((a) => [a.roomId, a.available]));
+  const liveAvailability = activeRoomRows
+    .map((room) => ({ room, available: availableByRoom.get(room.id) ?? room.totalUnits }))
+    .filter((a) => a.available > 0);
+  const totalUnitsAvailable = activeRoomRows.reduce(
+    (sum, room) => sum + (availableByRoom.get(room.id) ?? room.totalUnits),
+    0,
+  );
+  const totalUnits = { _sum: { totalUnits: activeRoomRows.reduce((s, r) => s + r.totalUnits, 0) } };
 
   return NextResponse.json({
     totalRooms,

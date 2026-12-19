@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getSetting } from "@/lib/settings";
+import { rateLimit } from "@/lib/rate-limiter";
 
 /**
  * POST /api/razorpay/verify
@@ -21,7 +22,19 @@ import { getSetting } from "@/lib/settings";
  * returns: { verified: boolean, paymentId }
  */
 export async function POST(req: NextRequest) {
-  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = await req.json();
+  // Rate limit: 20 verifications per minute per IP.
+  const rl = await rateLimit(req, { window: 60, max: 20, key: "rzp-verify" });
+  if (!rl.ok) {
+    return NextResponse.json({ error: "Too many requests. Please wait a moment." }, { status: 429 });
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body || {};
 
   if (!razorpay_order_id || !razorpay_payment_id) {
     return NextResponse.json({ error: "Missing payment details" }, { status: 400 });
@@ -29,8 +42,20 @@ export async function POST(req: NextRequest) {
 
   const keySecret = await getSetting("RAZORPAY_KEY_SECRET");
 
-  // ===== DEMO MODE (only when RAZORPAY_KEY_SECRET is unset) =====
+  // ===== DEMO MODE (explicit opt-in only) =====
+  // AUDIT FIX (fail-open): an unset/unreadable secret used to accept ANY
+  // payment as verified — a settings regression made every booking free.
+  // Demo now requires DEMO_PAYMENTS=1 (env or Setting); otherwise fail closed.
   if (!keySecret) {
+    const demoAllowed =
+      process.env.DEMO_PAYMENTS === "1" ||
+      (await getSetting("DEMO_PAYMENTS")) === "1";
+    if (!demoAllowed) {
+      return NextResponse.json(
+        { verified: false, error: "Payment gateway not configured - payment could not be verified." },
+        { status: 503 },
+      );
+    }
     return NextResponse.json({
       verified: true,
       paymentId: razorpay_payment_id,

@@ -49,7 +49,7 @@ export default function AdminBookings() {
   const [deleting, setDeleting] = useState<string | null>(null);
 
   const handleDelete = async (id: string, ref: string, guestName: string) => {
-    if (!confirm(`Delete booking ${ref} for ${guestName}?\n\nThis will:\n• Permanently delete the booking\n• Restore room availability\n• Cancel channel sync\n\nThis cannot be undone.`)) return;
+    if (!confirm(`Delete booking ${ref} for ${guestName}?\n\nThis will:\n• Permanently delete the booking\n• Restore room availability\n• Cancel channel sync\n• Auto-refund 100% of what the guest PAID online\n\nThis cannot be undone.`)) return;
     setDeleting(id);
     try {
       const r = await fetch(`/api/bookings?id=${id}`, { method: "DELETE" });
@@ -58,7 +58,17 @@ export default function AdminBookings() {
       const text = await r.text();
       const j = text ? JSON.parse(text) : {};
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-      toast.success(`Deleted ${ref} — availability restored`);
+      if (j.refund) {
+        if (j.refund.status === "REFUNDED") {
+          toast.success(`Deleted ${ref} — availability restored · ₹${j.refund.amount} refunded to the guest`);
+        } else if (j.refund.status === "MANUAL_ACTION_REQUIRED") {
+          toast.error(`Deleted ${ref} — but the automatic refund of ₹${j.refund.amount} FAILED. Process it manually in the Razorpay dashboard.`);
+        } else {
+          toast.success(`Deleted ${ref} — availability restored`);
+        }
+      } else {
+        toast.success(`Deleted ${ref} — availability restored`);
+      }
       await load();
     } catch (e: any) {
       toast.error(`Delete failed: ${e?.message || "unknown error"}`);
@@ -68,6 +78,15 @@ export default function AdminBookings() {
   };
 
   const handleStatusChange = async (id: string, newStatus: string) => {
+    // Cancelling is now a money-moving action: it releases the blocked
+    // nights AND triggers the policy refund (90% / 50% / 0% of what the
+    // guest paid) via Razorpay. Make sure the operator knows.
+    if (newStatus === "CANCELLED") {
+      const ok = confirm(
+        `Cancel this booking?\n\nThis will:\n• Mark the booking CANCELLED\n• Release the blocked nights back to inventory\n• Refund per policy: 90% (7+ days before check-in), 50% (3-6 days), or 0% (<72h) of the amount the guest PAID\n• Notify the guest and all channels\n\nContinue?`,
+      );
+      if (!ok) return;
+    }
     try {
       const r = await fetch("/api/bookings", {
         method: "PATCH",
@@ -78,10 +97,25 @@ export default function AdminBookings() {
         const e = await r.json().catch(() => ({}));
         throw new Error(e.error || `HTTP ${r.status}`);
       }
-      toast.success(`Status → ${newStatus.replace("_", " ")}`);
+      const j = await r.json().catch(() => ({}));
+      if (j.cancellation) {
+        const c = j.cancellation;
+        if (c.refundStatus === "REFUNDED") {
+          toast.success(`Cancelled · ₹${c.refundAmount} (${c.refundPercent}%) refunded via Razorpay · availability restored`);
+        } else if (c.refundStatus === "MANUAL_ACTION_REQUIRED") {
+          toast.error(`Cancelled, but the automatic refund FAILED (₹${c.refundAmount} due) - process it manually in the Razorpay dashboard`);
+        } else {
+          toast.success(`Cancelled · availability restored${c.refundAmount > 0 ? ` · ₹${c.refundAmount} refund due per policy` : ""}`);
+        }
+      } else {
+        toast.success(`Status → ${newStatus.replace("_", " ")}`);
+      }
       await load();
     } catch (e: any) {
       toast.error(`Update failed: ${e?.message}`);
+      // Re-fetch so the <select> snaps back to the REAL status instead of
+      // showing the rejected value (controlled-select desync).
+      await load();
     }
   };
 
@@ -123,7 +157,7 @@ export default function AdminBookings() {
         <div className="container-x">
           {/* Actions */}
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {["ALL", "DIRECT", "WALKIN", "BOOKING_COM", "MAKEMYTRIP", "GOIBIBO", "AGODA"].map((f) => (
                 <button
                   key={f}
@@ -146,7 +180,7 @@ export default function AdminBookings() {
               <button onClick={() => setSimOpen(true)} className="btn-ghost-luxe">
                 <Radio className="h-4 w-4" /> Simulate Channel Booking
               </button>
-              <button onClick={load} className="grid h-10 w-10 place-items-center rounded-full border border-champagne/20 text-champagne hover:bg-champagne/10">
+              <button onClick={load} className="grid h-10 w-10 place-items-center rounded-full border border-champagne/20 text-champagne hover:bg-champagne/10" title="Refresh">
                 <RefreshCw className="h-4 w-4" />
               </button>
             </div>
@@ -216,6 +250,7 @@ export default function AdminBookings() {
                             className="rounded-md border border-champagne/15 bg-ink px-2 py-1 text-[10px] text-ivory focus:outline-none focus:border-champagne/30"
                           >
                             <option value="PENDING">Pending</option>
+                            <option value="ON_HOLD">On Hold</option>
                             <option value="CONFIRMED">Confirmed</option>
                             <option value="CHECKED_IN">Checked In</option>
                             <option value="CHECKED_OUT">Checked Out</option>
@@ -241,6 +276,13 @@ export default function AdminBookings() {
                     <tr>
                       <td colSpan={9} className="px-5 py-12 text-center text-ivory/50">
                         {loading ? "Loading…" : "No bookings found."}
+                      </td>
+                    </tr>
+                  )}
+                  {bookings.length >= 200 && (
+                    <tr>
+                      <td colSpan={9} className="px-5 py-3 text-center text-[11px] text-champagne/70">
+                        Showing the latest 200 bookings — use the source filters or date search to narrow down older records.
                       </td>
                     </tr>
                   )}

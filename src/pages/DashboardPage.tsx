@@ -143,7 +143,7 @@ export default function DashboardPage() {
                           <p className="font-mono text-xs text-champagne">{b.reference}</p>
                           <p className="font-serif text-lg text-ivory">{b.room?.name}</p>
                           <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ivory/50">
-                            <span><Calendar className="mr-1 inline h-3 w-3" /> {new Date(b.checkIn).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} → {new Date(b.checkOut).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span>
+                            <span><Calendar className="mr-1 inline h-3 w-3" /> {new Date(b.checkIn).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" })} → {new Date(b.checkOut).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" })}</span>
                             <span>· {b.nights} night{b.nights > 1 ? "s" : ""}</span>
                             <span>· {b.guests} guests</span>
                           </div>

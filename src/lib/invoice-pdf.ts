@@ -245,6 +245,15 @@ function buildDocDefinition(data: InvoiceData, logoBase64: string | null): any {
     if (data.sgstRate > 0) taxLines.push(totalRow(`SGST (${data.sgstRate}%)`, data.sgstAmount));
   }
 
+  // Advance / balance lines - only when the guest paid something online
+  // (20% advance or full payment). Shows what was received vs what is due
+  // at check-in, so the front desk and the guest see the same numbers.
+  const paymentLines: any[] = [];
+  if (data.paidAmount && data.paidAmount > 0) {
+    paymentLines.push(totalRow("Advance Received", data.advanceReceived || ""));
+    paymentLines.push(totalRow("Balance Due at Check-in", data.balanceDue || ""));
+  }
+
   // Totals stack (right-aligned)
   const totalsStack = {
     stack: [
@@ -252,6 +261,7 @@ function buildDocDefinition(data: InvoiceData, logoBase64: string | null): any {
       totalRow("Taxable Amount", data.taxableAmount),
       ...taxLines,
       totalRow("G. TOTAL", data.grandTotal, true),
+      ...paymentLines,
     ],
     width: 280,
     margin: [0, 4, 0, 10],
@@ -372,6 +382,30 @@ function buildDocDefinition(data: InvoiceData, logoBase64: string | null): any {
         ],
         margin: [0, 8, 0, 8],
       },
+      // AUDIT FIX: cancelled bookings got a normal "amount due" invoice.
+      // Stamp a loud banner so nobody treats it as a live tax invoice.
+      ...(data.bookingStatus === "CANCELLED"
+        ? [
+            {
+              table: {
+                widths: ["*"],
+                body: [
+                  [
+                    {
+                      text: "CANCELLED — THIS BOOKING WAS CANCELLED. NOT A PAYABLE INVOICE.",
+                      bold: true,
+                      fontSize: 11,
+                      color: "#FFFFFF",
+                      alignment: "center" as const,
+                    },
+                  ],
+                ],
+              },
+              layout: { fillColor: () => DARK_RED },
+              margin: [0, 0, 0, 6] as [number, number, number, number],
+            },
+          ]
+        : []),
       { canvas: [{ type: "line", x1: 0, y1: 0, x2: 535, y2: 0, lineWidth: 0.5, lineColor: LINE_GREY }], margin: [0, 0, 0, 4] },
 
       // 4. Customer + stay

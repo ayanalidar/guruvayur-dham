@@ -18,7 +18,15 @@ export default function AdminFAQs() {
   const [editing, setEditing] = useState<any | null>(null);
   const [form, setForm] = useState({ question: "", answer: "", active: true, sortOrder: 0 });
 
-  const load = () => { setLoading(true); fetch("/api/cms?type=faqs").then(r => r.json()).then(j => { setItems(j.items || j.faqs || []); setLoading(false); }); };
+  // AUDIT FIX (R3): three silent-failure bugs fixed —
+  //  (a) list read `j.items || j.faqs` but the API returns `{ data }` →
+  //      the page ALWAYS showed 0 FAQs;
+  //  (b) POST sent `{ type, ...form }` but the API requires `{ type, data }`
+  //      → every create 400'd while toasting success;
+  //  (c) DELETE sent the id in the body only → 400 (API reads query first,
+  //      now also accepts the body).
+  // All mutations now check the response before toasting.
+  const load = () => { setLoading(true); fetch("/api/cms?type=faqs", { cache: "no-store" }).then(r => r.json()).then(j => { setItems(j.data || j.items || []); setLoading(false); }); };
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => { load(); }, []);
   /* eslint-enable react-hooks/set-state-in-effect */
@@ -29,17 +37,32 @@ export default function AdminFAQs() {
   const save = async () => {
     try {
       if (editing) {
-        await fetch("/api/cms", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "faqs", id: editing.id, data: form }) });
+        const r = await fetch("/api/cms", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "faqs", id: editing.id, data: form }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.error) { toast.error(j.error || `Update failed (${r.status})`); return; }
         toast.success("FAQ updated");
       } else {
-        await fetch("/api/cms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "faqs", ...form }) });
+        const r = await fetch("/api/cms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "faqs", data: form }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.error) { toast.error(j.error || `Create failed (${r.status})`); return; }
         toast.success("FAQ created");
       }
       setShowForm(false); setEditing(null); load();
     } catch { toast.error("Failed"); }
   };
-  const del = async (id: string) => { if (!confirm("Delete this FAQ?")) return; await fetch("/api/cms", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "faqs", id }) }); toast.success("Deleted"); load(); };
-  const toggle = async (id: string, active: boolean) => { await fetch("/api/cms", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "faqs", id, data: { active: !active } }) }); load(); };
+  const del = async (id: string) => {
+    if (!confirm("Delete this FAQ?")) return;
+    const r = await fetch(`/api/cms?type=faqs&id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || `Delete failed (${r.status})`); return; }
+    toast.success("Deleted"); load();
+  };
+  const toggle = async (id: string, active: boolean) => {
+    const r = await fetch("/api/cms", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "faqs", id, data: { active: !active } }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || "Toggle failed"); return; }
+    load();
+  };
 
   return (
     <div className="animate-page-reveal">

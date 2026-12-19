@@ -61,8 +61,13 @@ export async function GET(req: NextRequest) {
 
 // PATCH /api/channel-partners · connect/disconnect a channel
 // body: { code, connected: boolean }
+// AUDIT FIX (R3 secret leak): PATCH was open to ANY staff role and echoed
+// the raw partner row — its webhookUrl contains the ?key= channel secret
+// that GET (MANAGER/ACCOUNTANT-only) deliberately strips. A receptionist
+// could read the OTA webhook key and post fake channel bookings. PATCH is
+// now role-gated like GET and strips the key from the response.
 export async function PATCH(req: NextRequest) {
-  const { error } = await requireStaff(req);
+  const { error } = await requireStaff(req, ["MANAGER", "ACCOUNTANT"]);
   if (error) return error;
 
   const parsed = UpdateChannelPartnerSchema.safeParse(await req.json());
@@ -77,5 +82,13 @@ export async function PATCH(req: NextRequest) {
     where: { code },
     data: { connected },
   });
-  return NextResponse.json({ partner });
+  let safeWebhookUrl = partner.webhookUrl;
+  try {
+    const u = new URL(partner.webhookUrl);
+    u.searchParams.delete("key");
+    safeWebhookUrl = u.toString();
+  } catch {
+    // not a URL - leave as-is
+  }
+  return NextResponse.json({ partner: { ...partner, webhookUrl: safeWebhookUrl } });
 }

@@ -14,9 +14,9 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const days = Math.min(parseInt(searchParams.get("days") || "30"), 365);
 
   const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  today.setUTCHours(0, 0, 0, 0);
   const endDate = new Date(today);
-  endDate.setDate(endDate.getDate() + days);
+  endDate.setUTCDate(endDate.getUTCDate() + days);
 
   const where: any = { date: { gte: today, lt: endDate } };
   let filterRooms;
@@ -67,17 +67,27 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     });
   }
 
-  // For rooms with no availability rows, add a "fully available" day entry
-  // so the frontend shows them as bookable (not "SOLD OUT")
+  // Fill the COMPLETE date range for every room. Previously, rooms with
+  // SOME availability rows returned gaps for dates that had never been
+  // booked - the frontend then showed those dates as unavailable (or
+  // crashed on missing data). Platform semantics: a missing row means
+  // the date was never booked = FULLY available.
   for (const slug of Object.keys(byRoom)) {
     const room = byRoom[slug];
-    if (room.days.length === 0) {
-      room.days.push({
-        date: today.toISOString().slice(0, 10),
-        available: room.totalUnits,
-        isAvailable: true,
-      });
+    const have = new Map<string, any>(room.days.map((d: any) => [d.date, d]));
+    const fullDays: any[] = [];
+    for (let t = today.getTime(); t < endDate.getTime(); t += 24 * 60 * 60 * 1000) {
+      const iso = new Date(t).toISOString().slice(0, 10);
+      const existing = have.get(iso);
+      fullDays.push(
+        existing || {
+          date: iso,
+          available: room.totalUnits,
+          isAvailable: room.totalUnits > 0,
+        },
+      );
     }
+    room.days = fullDays;
   }
 
   return NextResponse.json({

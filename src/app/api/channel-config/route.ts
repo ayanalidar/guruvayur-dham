@@ -185,7 +185,18 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  return NextResponse.json({ config: config_, message: "Channel added" });
+  // AUDIT FIX (R3 secret leak): POST/PATCH echoed the full row including
+  // PLAINTEXT apiKey/apiSecret while GET masks them — any staff member
+  // could read stored OTA credentials by submitting a harmless write.
+  // Write responses are masked exactly like GET.
+  return NextResponse.json({
+    config: {
+      ...config_,
+      apiKey: config_.apiKey ? `****${config_.apiKey.slice(-4)}` : null,
+      apiSecret: config_.apiSecret ? `****${config_.apiSecret.slice(-4)}` : null,
+    },
+    message: "Channel added",
+  });
 }
 
 /**
@@ -205,6 +216,11 @@ export async function PATCH(req: NextRequest) {
     );
   }
   const { id, data } = parsed.data;
+
+  // Defensive: never persist mask-shaped values (a client round-tripping
+  // the masked GET/POST response must not overwrite real credentials).
+  if (data.apiKey && /^\*{4}/.test(data.apiKey)) delete data.apiKey;
+  if (data.apiSecret && /^\*{4}/.test(data.apiSecret)) delete data.apiSecret;
 
   // If apiKey or apiSecret provided, mark as connected
   if (data.apiKey || data.apiSecret) {
@@ -235,7 +251,24 @@ export async function PATCH(req: NextRequest) {
     data: prismaData as any,
   });
 
-  return NextResponse.json({ config, message: "Channel updated" });
+  // AUDIT FIX (R3 secret leak): mask credentials in the write response too.
+  let safeWebhookUrl = config.webhookUrl;
+  try {
+    const u = new URL(config.webhookUrl || "");
+    u.searchParams.delete("key");
+    safeWebhookUrl = u.toString();
+  } catch {
+    // not a URL - leave as-is
+  }
+  return NextResponse.json({
+    config: {
+      ...config,
+      apiKey: config.apiKey ? `****${config.apiKey.slice(-4)}` : null,
+      apiSecret: config.apiSecret ? `****${config.apiSecret.slice(-4)}` : null,
+      webhookUrl: safeWebhookUrl,
+    },
+    message: "Channel updated",
+  });
 }
 
 /**

@@ -38,6 +38,12 @@ const UpdateReviewSchema = z.object({
     source: ReviewSourceEnum.optional(),
     featured: z.boolean().optional(),
     published: z.boolean().optional(),
+    // AUDIT FIX (R3): the admin Approve/Reject buttons send these fields,
+    // but they were silently STRIPPED by zod — `moderated` stayed false
+    // forever, the "Pending Moderation" queue could never be cleared and
+    // rejected reviews kept re-appearing as pending.
+    moderated: z.boolean().optional(),
+    moderatedAt: z.coerce.date().nullable().optional(),
   }),
 });
 
@@ -135,7 +141,7 @@ export async function POST(req: NextRequest) {
  * body: { id, data: { ...fields } }
  */
 export async function PATCH(req: NextRequest) {
-  const { error } = await requireStaff(req);
+  const { session, error } = await requireStaff(req);
   if (error) return error;
 
   const parsed = UpdateReviewSchema.safeParse(await req.json());
@@ -151,6 +157,9 @@ export async function PATCH(req: NextRequest) {
     data: {
       ...data,
       reviewDate: data.reviewDate ? new Date(data.reviewDate) : undefined,
+      // Stamp the moderator identity server-side (the client can't be
+      // trusted to set it).
+      ...(data.moderated ? { moderatedBy: session?.user?.name || session?.user?.id || "staff" } : {}),
     },
   });
 

@@ -110,7 +110,12 @@ export async function POST(
   }
 
   // Check for duplicate (idempotency)
-  const existing = await db.booking.findFirst({ where: { channelBookingId } });
+  // AUDIT FIX: the lookup wasn't scoped by channel — a channelBookingId that
+  // exists in ANY channel (OTA IDs collide more than you'd think) was
+  // reported as "already imported" with the OTHER channel's reference.
+  const existing = await db.booking.findFirst({
+    where: { channelBookingId, source: channelCode },
+  });
   if (existing) {
     return NextResponse.json({
       message: "Booking already imported",
@@ -127,11 +132,19 @@ export async function POST(
     );
   }
 
-  // Parse dates
-  const ci = new Date(checkIn);
-  const co = new Date(checkOut);
-  ci.setHours(0, 0, 0, 0);
-  co.setHours(0, 0, 0, 0);
+  // Parse dates as UTC midnights (matches every other booking path; the old
+  // local-midnight keys missed availability rows on non-UTC servers).
+  const parseStayDate = (s: string): Date => {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(`${s}T00:00:00.000Z`);
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) d.setUTCHours(0, 0, 0, 0);
+    return d;
+  };
+  const ci = parseStayDate(checkIn);
+  const co = parseStayDate(checkOut);
+  if (isNaN(ci.getTime()) || isNaN(co.getTime())) {
+    return NextResponse.json({ error: "Invalid check-in/check-out date" }, { status: 400 });
+  }
   const nights = Math.round((co.getTime() - ci.getTime()) / (1000 * 60 * 60 * 24));
 
   if (nights <= 0) {
@@ -141,57 +154,77 @@ export async function POST(
     );
   }
 
-  // Check availability for each night
-  for (let i = 0; i < nights; i++) {
-    const d = new Date(ci);
-    d.setDate(d.getDate() + i);
-    const av = await db.availability.findUnique({
-      where: { roomId_date: { roomId: room.id, date: d } },
-    });
-    if (!av || av.available <= 0) {
-      // Room sold out - return 409 so the channel shows "sold out"
-      return NextResponse.json({
-        error: "ROOM_SOLD_OUT",
-        message: `Room ${room.name} is sold out for ${d.toDateString()}`,
-        date: d.toISOString(),
-      }, { status: 409 });
-    }
-  }
-
   // Create the booking
   const ref = generateRef("GD");
   const finalAmount = amount || Math.round(room.price * nights);
 
-  const booking = await db.booking.create({
-    data: {
-      reference: ref,
-      roomId: room.id,
-      guestName,
-      guestPhone,
-      guestEmail: guestEmail || null,
-      checkIn: ci,
-      checkOut: co,
-      nights,
-      guests,
-      amount: finalAmount,
-      source: channelCode,
-      channelBookingId,
-      status: "CONFIRMED",
-      notes: `Imported from ${channel.name} via webhook`,
-    },
-  });
-
-  // Block availability in our DB
-  for (let i = 0; i < nights; i++) {
-    const d = new Date(ci);
-    d.setDate(d.getDate() + i);
-    await db.availability.update({
-      where: { roomId_date: { roomId: room.id, date: d } },
-      data: {
-        available: { decrement: 1 },
-        lockedBy: booking.reference,
+  // AUDIT FIX (overbooking race): this used to be check-then-act with an
+  // UNCONDITIONAL decrement and no transaction — two concurrent OTA
+  // bookings for the last room both passed the check, both created
+  // CONFIRMED bookings, and `available` went to -1 (two guests, one room).
+  // It also 409'd on MISSING availability rows (never-touched dates are
+  // actually fully available). Now identical to /api/bookings: seed rows,
+  // then conditionally decrement inside ONE transaction — sold out rolls
+  // the whole thing back.
+  let booking;
+  try {
+    booking = await db.$transaction(
+      async (tx) => {
+        const stayDates = Array.from(
+          { length: nights },
+          (_, i) => new Date(ci.getTime() + i * 24 * 60 * 60 * 1000),
+        );
+        await tx.availability.createMany({
+          data: stayDates.map((d) => ({
+            roomId: room.id,
+            date: d,
+            available: room.totalUnits,
+          })),
+          skipDuplicates: true,
+        });
+        for (const d of stayDates) {
+          const result = await tx.availability.updateMany({
+            where: { roomId: room.id, date: d, available: { gt: 0 } },
+            data: { available: { decrement: 1 }, lockedBy: ref },
+          });
+          if (result.count === 0) {
+            const err = new Error("ROOM_SOLD_OUT") as Error & { soldOutDate?: Date };
+            err.soldOutDate = d;
+            throw err;
+          }
+        }
+        return await tx.booking.create({
+          data: {
+            reference: ref,
+            roomId: room.id,
+            guestName,
+            guestPhone,
+            guestEmail: guestEmail || null,
+            checkIn: ci,
+            checkOut: co,
+            nights,
+            guests,
+            amount: finalAmount,
+            source: channelCode,
+            channelBookingId,
+            status: "CONFIRMED",
+            notes: `Imported from ${channel.name} via webhook`,
+          },
+        });
       },
-    });
+      { timeout: 20000 },
+    );
+  } catch (err: any) {
+    if (err?.soldOutDate) {
+      // Room sold out - return 409 so the channel shows "sold out"
+      return NextResponse.json({
+        error: "ROOM_SOLD_OUT",
+        message: `Room ${room.name} is sold out for ${err.soldOutDate.toDateString()}`,
+        date: err.soldOutDate.toISOString(),
+      }, { status: 409 });
+    }
+    console.error("[channel-webhook] booking transaction failed:", err?.message || err);
+    return NextResponse.json({ error: "Failed to import booking" }, { status: 500 });
   }
 
   // Update channel stats

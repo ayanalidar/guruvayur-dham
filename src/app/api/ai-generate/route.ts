@@ -5,10 +5,22 @@ import { requireStaff } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limiter";
 
 const GenerateSchema = z.object({
-  type: z.enum(["seo-meta", "blog-intro", "pooja-desc", "room-desc", "custom"]),
+  // AUDIT FIX (R3): the enum didn't match the systemPrompts keys —
+  // "blog-intro"/"room-desc"/"pooja-desc" silently fell back to the generic
+  // prompt (three specialized prompts were dead), and the documented
+  // "email"/"social"/"room-description" types were rejected with 400.
+  // The enum now matches the prompt map exactly.
+  type: z.enum(["seo-meta", "blog", "room-description", "pooja-description", "email", "social", "custom", "blog-intro", "room-desc", "pooja-desc"]),
   prompt: z.string().min(1).max(5000),
   context: z.string().max(5000).optional(),
 });
+
+// Legacy aliases → real systemPrompts keys.
+const TYPE_ALIASES: Record<string, string> = {
+  "blog-intro": "blog",
+  "room-desc": "room-description",
+  "pooja-desc": "pooja-description",
+};
 
 /**
  * POST /api/ai-generate
@@ -46,13 +58,14 @@ export async function POST(req: NextRequest) {
     custom: "You are a helpful AI assistant for Guruvayur Dham, a luxury pilgrim hotel in Mathura, UP.",
   };
 
-  const systemPrompt = systemPrompts[type] || systemPrompts.custom;
+  const systemPromptKey = TYPE_ALIASES[type] || type;
+  const systemPrompt = systemPrompts[systemPromptKey] || systemPrompts.custom;
   const fullPrompt = context ? `Context: ${context}\n\nRequest: ${prompt}` : prompt;
 
   try {
     const result = await generateContent(fullPrompt, systemPrompt, {
       temperature: 0.8,
-      maxTokens: type === "seo-meta" ? 300 : 2000,
+      maxTokens: systemPromptKey === "seo-meta" ? 300 : 2000,
     });
 
     return NextResponse.json({

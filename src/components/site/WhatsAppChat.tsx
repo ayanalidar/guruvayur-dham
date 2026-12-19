@@ -146,7 +146,7 @@ export default function WhatsAppChat() {
         animate={{ scale: 1, rotate: 0 }}
         transition={{ delay: 1.5, type: "spring", stiffness: 260, damping: 20 }}
         onClick={() => setOpen((o) => !o)}
-        className="fixed bottom-20 right-4 z-50 grid h-14 w-14 place-items-center rounded-full bg-green-500 text-white shadow-lg shadow-green-500/30 transition-transform hover:scale-110 sm:bottom-6 sm:right-6"
+        className="fixed bottom-20 right-4 z-50 grid h-14 w-14 place-items-center rounded-full bg-green-500 text-white shadow-lg shadow-green-500/30 transition-transform hover:scale-110 sm:bottom-24 sm:right-6"
         aria-label={open ? "Close chat" : "Open chat"}
       >
         <AnimatePresence mode="wait">

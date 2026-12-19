@@ -121,7 +121,10 @@ export default function ReservationCalendar() {
   const [dates, setDates] = useState<CalendarDate[]>([]);
   const [bookings, setBookings] = useState<CalendarBooking[]>([]);
   const [stats, setStats] = useState({ arrivals: 0, departures: 0, inHouse: 0, available: 0, totalRooms: 0 });
-  const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
+  // AUDIT FIX: UTC date string made the grid start on yesterday for staff
+  // working 00:00-05:30 IST. Local date via en-CA locale (YYYY-MM-DD).
+  const localISO = (d: Date) => d.toLocaleDateString("en-CA");
+  const [startDate, setStartDate] = useState(localISO(new Date()));
   const [days, setDays] = useState(7);
   const [selectedBooking, setSelectedBooking] = useState<CalendarBooking | null>(null);
   const [editMode, setEditMode] = useState(false);
@@ -222,7 +225,24 @@ export default function ReservationCalendar() {
       const j = await r.json();
       if (j.ok) {
         const statusCfg = STATUS_CONFIG[newStatus];
-        toast.success(`Booking marked as ${statusCfg?.label || newStatus} - grid refreshed`);
+        // AUDIT FIX (R3): the cancellation response carries the refund
+        // outcome (REFUNDED / MANUAL_ACTION_REQUIRED / …) — the old toast
+        // dropped it, so a FAILED automatic refund was invisible to
+        // front-desk staff using the grid.
+        if (newStatus === "CANCELLED" && j.cancellation) {
+          const c = j.cancellation;
+          if (c.refundStatus === "REFUNDED") {
+            toast.success(`Cancelled · ₹${c.refundAmount} (${c.refundPercent}% of ₹${c.paidAmount} paid) refunded via Razorpay`);
+          } else if (c.refundStatus === "MANUAL_ACTION_REQUIRED") {
+            toast.error(`Cancelled, but the automatic refund of ₹${c.refundAmount} FAILED — process it manually in the Razorpay dashboard (staff notified)`);
+          } else if (c.refundAmount > 0) {
+            toast.info(`Cancelled · refund of ₹${c.refundAmount} due per policy (${c.policy})`);
+          } else {
+            toast.success(`Cancelled · no refund due per policy (${c.policy})`);
+          }
+        } else {
+          toast.success(`Booking marked as ${statusCfg?.label || newStatus} - grid refreshed`);
+        }
         // Update the local selectedBooking state so the modal reflects the
         // new status immediately (no flicker - load() also fetches fresh data)
         setSelectedBooking(prev => prev ? { ...prev, status: newStatus } : null);
@@ -312,7 +332,7 @@ export default function ReservationCalendar() {
   const shiftDays = (delta: number) => {
     const d = new Date(startDate);
     d.setDate(d.getDate() + delta);
-    setStartDate(d.toISOString().slice(0, 10));
+    setStartDate(localISO(d));
   };
 
   const todayLabel = new Date().toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
@@ -337,7 +357,7 @@ export default function ReservationCalendar() {
           <button onClick={() => shiftDays(-1)} className="grid h-8 w-8 place-items-center rounded-lg border border-champagne/20 text-champagne hover:bg-champagne/10">
             <ChevronLeft className="h-3 w-3" />
           </button>
-          <button onClick={() => setStartDate(new Date().toISOString().slice(0, 10))} className="rounded-lg border border-champagne/20 px-3 py-1 text-xs font-semibold text-champagne hover:bg-champagne/10">
+          <button onClick={() => setStartDate(localISO(new Date()))} className="rounded-lg border border-champagne/20 px-3 py-1 text-xs font-semibold text-champagne hover:bg-champagne/10">
             Today
           </button>
           <button onClick={() => shiftDays(1)} className="grid h-8 w-8 place-items-center rounded-lg border border-champagne/20 text-champagne hover:bg-champagne/10">
@@ -631,7 +651,10 @@ export default function ReservationCalendar() {
                 can be moved to CHECKED_OUT, but not back to ON_HOLD). */}
             {!editMode && (
               <div className="mt-4 grid grid-cols-2 gap-2 border-t border-champagne/10 pt-3 sm:grid-cols-4">
-                {selectedBooking.status !== "CHECKED_IN" && selectedBooking.status !== "CHECKED_OUT" && (
+                {/* AUDIT FIX (R3): hide Check-In for CANCELLED/PENDING bookings
+                    — the API rejects those transitions with 400, but the button
+                    stayed clickable after a cancel in the same modal. */}
+                {selectedBooking.status !== "CHECKED_IN" && selectedBooking.status !== "CHECKED_OUT" && selectedBooking.status !== "CANCELLED" && selectedBooking.status !== "PENDING" && (
                   <button
                     onClick={() => updateBookingStatus(selectedBooking.id, "CHECKED_IN")}
                     disabled={saving}

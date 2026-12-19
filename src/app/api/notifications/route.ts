@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { dispatchNotification } from "@/lib/notify";
 
 const NotificationTypeEnum = z.enum(["SMS", "EMAIL", "WHATSAPP", "PUSH"]);
 
@@ -49,17 +50,24 @@ export async function POST(req: NextRequest) {
     );
   }
   const { type, recipient, subject, body } = parsed.data;
-  // Simulate sending (in production: Twilio for SMS/WhatsApp, SendGrid for email)
+  // AUDIT FIX (phantom send): the row was created as "SENT" with nothing
+  // dispatched. It is now created QUEUED and actually sent; the status
+  // reflects the real result.
   const notif = await db.notification.create({
     data: {
       type, recipient, subject: subject || null, body,
-      status: "SENT",
-      sentAt: new Date(),
+      status: "QUEUED",
     },
   });
+  const sent = await dispatchNotification(notif.id);
+  const refreshed = sent
+    ? await db.notification.findUnique({ where: { id: notif.id } })
+    : notif;
   return NextResponse.json({
-    notification: notif,
-    message: `${type} sent to ${recipient} (simulated)`,
+    notification: refreshed,
+    message: sent
+      ? `${type} sent to ${recipient}`
+      : `${type} QUEUED for ${recipient} (transport not configured or failed — cron will retry emails)`,
   });
 }
 
@@ -77,6 +85,9 @@ export async function PUT(req: NextRequest) {
     );
   }
   const { template, recipients, type = "WHATSAPP" } = parsed.data;
+  // AUDIT FIX (phantom bulk send): festival alerts were bulk-marked SENT
+  // without any delivery. Rows are now QUEUED and dispatched for real; the
+  // per-recipient status reflects the actual outcome.
   const results: Array<{ id: string; recipient: string; status: string }> = [];
   for (const r of recipients) {
     const notif = await db.notification.create({
@@ -84,11 +95,16 @@ export async function PUT(req: NextRequest) {
         type,
         recipient: typeof r === "string" ? r : r.phone,
         body: template.replace("{name}", typeof r === "string" ? "Guest" : (r.name || "Guest")),
-        status: "SENT",
-        sentAt: new Date(),
+        status: "QUEUED",
       },
     });
-    results.push({ id: notif.id, recipient: notif.recipient, status: notif.status });
+    const sent = await dispatchNotification(notif.id);
+    results.push({
+      id: notif.id,
+      recipient: notif.recipient,
+      status: sent ? "SENT" : "QUEUED",
+    });
   }
-  return NextResponse.json({ sent: results.length, notifications: results });
+  const sentCount = results.filter((r) => r.status === "SENT").length;
+  return NextResponse.json({ sent: sentCount, queued: results.length - sentCount, notifications: results });
 }

@@ -2250,3 +2250,132 @@ Stage Summary:
   4. Re-submit the sitemap in Google Search Console (Coverage → Sitemaps → Resubmit). Google will re-crawl within a few days.
   5. For the CMS test: edit contact.checkIn in /admin/content → save → switch tabs / refresh the public site → the new value should appear within seconds (same-tab via emitter, cross-tab via storage event, cross-device within 60s via polling).
 - Not committed. Not pushed.
+
+---
+Task ID: AUDIT-R2 (Round 2 — deep re-audit + fix of ALL remaining bugs)
+Agent: main (super-z)
+Task: User: "now deep and comprehensive audit again every feature and every option check for bugs which are remaining and fix"
+
+Work Log:
+- Re-audit executed: 4 parallel agents (auth/security sweep of all 104 routes; booking-adjacent APIs; all frontend pages; email/invoice/webhook reliability) + manual verification of every CRITICAL/HIGH finding against the code.
+- ~45 confirmed bugs found (on top of the previous session's fixes). ALL fixed:
+
+CRITICAL fixes:
+1. settings.ts decrypt() returned "" on failure → payment verification silently degraded to demo mode (free bookings). Now returns null → env fallback + loud log.
+2. guest-booking coupon minBooking gate trusted client-supplied couponContextAmount (₹999999 unlocks any min-spend coupon). Cart context now computed server-side from paymentId/parentReference siblings.
+3. Coupons: PERCENTAGE value uncapped at create (1000% typo → ₹0 bookings); FLAT capped at 100 on update; missing minBooking/usageLimit crashed 500; inverted validFrom/validTo accepted. Type-aware validation + date checks now.
+4. FLAT coupons + PERCENTAGE caps multiplied across multi-room carts (₹500-off × 3 units = ₹1,500 off). Coupon value/cap now distributed once per payment; slot reserved once.
+5. admin/reservations PATCH was a raw db.booking.update — calendar Cancel released NO availability, refunded nothing, re-confirmed blocked nothing. Now full transition semantics (re-block w/ 409, processCancellation, invalid transitions rejected).
+6. channel-webhook: check-then-act race, unconditional decrement (availability → -1, double-sold rooms). Now transactional conditional decrement like /api/bookings; duplicate check scoped by channel; UTC dates.
+7. KitchenOrderPage: the only "Place Order" button lived in a permanently hidden div — in-room dining could NEVER be ordered. Fixed + try/finally.
+8. ReviewSubmitPage: every default submission 400'd (empty "optional" email/roomSlug failed zod). Fixed both sides + zod details surfaced.
+9. /api/seed was unauthenticated — anyone could reseed (deletes rooms, resets CMS, exposes staff PINs on fresh DBs). Now MANAGER-only except a genuinely fresh database.
+10. Reminders marked SENT with zero delivery; forgot-password never sent its email (user lockout); notifications POST/PUT "simulated" as SENT. NEW src/lib/notify.ts (sendWhatsApp / sendTransactionalEmail / dispatchNotification / processQueuedNotifications / processDueReminders) wired into all of them + cron-master tasks 3 & 4.
+11. Hardcoded WEBHOOK_SECRET fallback (real credential committed to repo) removed — fail-closed 503 + constant-time compares; DB failures now 500 so providers retry.
+12. Razorpay webhook route CREATED (never existed): HMAC-verified, event-id idempotent; payment.captured → orphan-payment staff alert (money captured, no booking); refund.processed → booking audit stamp.
+
+HIGH fixes:
+13. Refund double-fire races: processCancellation now atomically claims the booking (status != CANCELLED → CANCELLING; loser gets ALREADY_CANCELLED). All 4 callers updated.
+14. refundViaRazorpay retried the non-idempotent refund POST (lost response → double refund). Now: GET payment first (safe), cap at un-refunded balance, refund exactly once.
+15. bookings DELETE double-restored availability for already-cancelled bookings (available > totalUnits → overbooking). Manual restore now skips cancelled + caps at totalUnits.
+16. Pricing rules matched dayOfWeek + date-range as OR (festival surge applied every Fri/Sat all year). Now AND of all specified predicates.
+17. iCal export feed: take:500 with no future filter — newest bookings dropped from feed → OTA re-sold sold rooms. Future-only + guest PII removed from DESCRIPTION.
+18. ical/import booked unmatched events on a RANDOM room. Now skipped + reported.
+19. Demo payment mode (no Razorpay keys) accepted any paymentId as paid — now requires explicit DEMO_PAYMENTS=1 in create-order, verify, and guest-booking (fail closed 503).
+20. Emailed "Download Invoice" link 401'd for every guest. Now HMAC-token signed links + token auth in /api/invoice/pdf (+ rate limit).
+21. invoice/route.ts hardcoded fake GSTIN + 6%+6% GST (≠ PDF path). Unified via buildInvoiceData.
+22. Invoice: creation race (P2002 dropped email attachment), date mutated on every re-download, cancelled bookings got normal payable invoices (now CANCELLED banner).
+23. checkout-funnel could never fire (15-min mid-day window vs UTC-midnight checkOut + invalid "COMPLETED" status). Now today's-UTC-checkout-day + valid statuses.
+24. cron-master failed OPEN when CRON_SECRET unset + never forwarded auth to ical import (sync never ran). Fail-closed + getSetting + reminders + queued-email retry tasks.
+25. GuestBookingPage: static mock ROOMS vs DB-priced backend → live /api/rooms; today-only availability gating ALL dates → 60-day date-keyed map over the selected stay window; no date validation (reversed/past/31+ nights reached payment) → validated up front; Razorpay handler had no try/catch (paid → stuck spinner → double-pay) → recovery + retry with same paymentId; stale coupon result; "Amount Paid" showed full amount for 20% advances/COD; unconditional "Demo mode — no real payment" banner on the live site; silent room drop + false "All confirmed!".
+26. admin/reservations GET: room auto-assignment collision (two overlapping bookings both got "102", second invisible) — in-pass assignment tracking; take:100 → 500.
+27. RoomDetail/Rooms "Book" CTAs never passed the room slug; hardcoded fake Fri/Sat "Full" availability sidebar → live /api/availability; unknown slug showed a wrong room (fallback ROOMS[0]) → Not Found; live DB prices.
+
+MEDIUM/LOW fixes:
+28. Coupon expiry killed the coupon on the START of its last valid day → end-of-day inclusive.
+29. AdminCoupons DELETE sent body id but route read query param (delete never worked) → both accepted.
+30. Waiting-list: no dedupe/validation/rate-limit → all added; PATCH notify race → atomic claim; NOTIFIED entries never expired → 2h expiry.
+31. Pooja amount was client-supplied → server-side catalog price; invalid preferredDate 500 → 400.
+32. Reviews: verifiedStay ignored booking status (CANCELLED earned the badge) → CHECKED_IN/OUT only; stayDate parse crash → safe null; public route ?limit=NaN crash fixed by validation.
+33. blog-posts ?slug= leaked drafts → published-only unless staff.
+34. push/subscribe DELETE unauthenticated → session + rate limit; festival-alerts + metrics POST unvalidated/unthrottled → zod + rate limits; auth/bridge ?next= open redirect → same-site paths only.
+35. AdminBookings: failed status PATCH left the rejected value in the select (UI/DB desync) → reload; "latest 200" cap now surfaced.
+36. ReservationCalendar "Today" used UTC date (grid started yesterday 00:00–05:30 IST) → local date.
+37. AdminCoupons PATCH type-aware value bounds; pricing GET UTC-normalized + validated; pricing POST (coupon validate) zod + rate limit; coupon/pricing routes' invalid `export { markCouponUsed }` removed.
+38. PoojaPage claimed confirmation by "Guruvayur Devaswom Board" (Kerala authority; property is in Mathura) → corrected copy.
+39. getAllSettings decrypt-failure now visible in the admin UI instead of a crash.
+40. GuestBookingPage confirmation dates off-by-one for non-IST guests → UTC-pinned formatting.
+
+Verification: npx tsc --noEmit → 0 errors; eslint on all 40 touched files → 0 errors; npx next build → compiled successfully, 150/150 pages.
+
+Stage Summary:
+- 42 files changed (40 modified + 2 new: src/lib/notify.ts, src/app/api/razorpay/webhook/route.ts), +1658/−484 lines.
+- OPERATOR ACTIONS REQUIRED after deploy:
+  1. Set WEBHOOK_SECRET in env/admin Settings (the old hardcoded value 5a16df3b…d3b5 must be ROTATED — it was committed to the repo).
+  2. Ensure CRON_SECRET is set in ONE place (admin Settings recommended — all cron routes now read via getSetting with env fallback).
+  3. Demo payments now require DEMO_PAYMENTS=1 — do NOT set it in production.
+  4. Configure the Razorpay webhook (Dashboard → Webhooks) to POST /api/razorpay/webhook with RAZORPAY_WEBHOOK_SECRET for orphan-payment reconciliation.
+  5. Re-check coupon list: any PERCENTAGE coupon with value > 100 or FLAT intent created before this fix.
+
+---
+Task ID: AUDIT-R3 (Round 3 — re-audit of every feature/option + fix of all remaining bugs)
+Agent: main (super-z)
+Task: User: "now deep and comprehensive audit again every feature and every option check for bugs which are remaining and fix"
+
+Work Log:
+- Method: 3 parallel audit agents (API surface ~100 routes; guest frontend 26 pages + components; admin pages + ops flows) + manual verification of EVERY reported finding against the code before fixing. ~80 findings confirmed; all fixable ones fixed. Includes the Round-2 fixes that had been left UNCOMMITTED (now part of this commit).
+
+CRITICAL/HIGH fixes (money, inventory, always-broken endpoints):
+1. Invoice CMS pipeline: lib/invoice.ts read invoice.* blocks from the Setting table while seed/admin edit them as ContentBlocks — hotel name/GSTIN/bank/terms NEVER appeared on invoices (terms were always empty). getCMS now reads ContentBlock first.
+2. Invoice paidAmount ignored UPI/CARD/legacy-RAZORPAY full payments (showed "Balance Due = full" for paid guests) — now uses the shared getPaidAmount semantics.
+3. Invoice download tokens were HMAC-signed with a hardcoded fallback secret when NEXTAUTH_SECRET was unset (fail-open) — both signer and verifier now fail closed (no link instead of a guessable token).
+4. WhatsApp confirmation send BLOCKED the booking response (no timeout; a slow Graph API hung the guest for minutes → double-pay retries) — moved into after() with a 15s timeout; response no longer overclaims delivery.
+5. checkin-register PATCH used the booking REFERENCE as the Prisma id → every save 500'd (police-register data never persisted); also its notes merge wiped paymentId/coupon data for non-JSON notes. Both fixed.
+6. events-admin GET built auth from a cookie-less fabricated request → always 401 (Events admin page could never load).
+7. Housekeeping feature was dead on arrival (nothing ever created rows; PATCH was update-only → P2025 500): auto-seeds the 15 physical rooms + upsert.
+8. /api/upload restored from git history (aa9b48b) — the entire Media Library + all image uploads 404'd.
+9. channel-inbox: missing availability row treated as SOLD OUT (inverted semantics — every first booking 409'd) + non-atomic unguarded decrement (double-sold rooms) → now createMany + conditional decrement in one transaction, source-scoped dedup, input validation, staff-session bypass for the admin "Simulate" button (was always 401).
+10. Maintenance: blocking was a silent no-op for never-touched dates and zeroed the WHOLE room type for one broken room; completing maintenance NEVER restored availability (rooms stayed sold out forever). Now: rows created first, per-unit decrement for roomNumber blocks, restore on COMPLETED.
+11. ical import created PENDING bookings WITHOUT blocking inventory (OTA-sold rooms re-sold on the website until staff confirmed) — import now blocks atomically; sold-out events skip+report. Dates parsed with Date.UTC.
+12. ical export blocked the WHOLE room type (or property) for a single booking — a 15-room property told OTAs "sold out" with 14 units free. Now exports only genuinely sold-out dates (per room type; property-wide only when all types are out), merged ranges, hashed UIDs.
+13. Occupancy math: /api/stats showed 100% occupancy on an empty hotel (missing availability rows = 0 available); /api/analytics forecast computed up to 400% (per-room rows subtracted from the property total). Both now use per-room totalUnits with missing-row = available.
+14. Reservation grid DEFAULT_ROOMS (5× King Deluxe, 2× Family Comfort) disagreed with canonical inventory (4× / 3×) — grid could assign a room that doesn't exist. Room 204 re-typed; all bounds moved to UTC midnights.
+15. refresh-rooms "Fix totalUnits" could LOWER a room below already-sold units → 5 confirmed bookings for 4 physical rooms. Now rejects with an explanation.
+16. bookings DELETE double-restore race: a concurrent cancel between read and claim made the manual availability restore run a second time (stale status). Now tracked explicitly.
+17. AdminBookings offered no ON_HOLD option while the calendar sets it (blank select + 400) — status enum + select updated.
+18. reviews PATCH zod-stripped moderated/moderatedAt → the "Pending Moderation" queue could NEVER be cleared. Fields added + moderatedBy stamped server-side.
+
+MEDIUM (silent failures, leaks, UX-correctness):
+19. AdminFAQs: read the wrong response key (always "0 FAQs"), POST sent the wrong shape (always 400 + success toast), DELETE sent body vs query (always 400). All fixed + response checks.
+20. AdminPoojas DELETE body-vs-query (always failed, toasted success). Fixed + response checks.
+21. AdminSystemSettings read s.flags/f.flags (both nonexistent) → Feature Flags tab always empty, MAINTENANCE_MODE not toggleable. Key fixed.
+22. cms GET now staff-aware (admins can see inactive items to re-activate them); cms + poojas-admin DELETE accept both query and body.
+23. Security: channel-partners PATCH leaked the ?key= webhook secret to any staff role (now MANAGER/ACCOUNTANT + stripped); channel-config POST/PATCH echoed PLAINTEXT apiKey/apiSecret (now masked, with a mask-guard against round-tripping); public /api/content excluded invoice.* (bank account/IFSC/GSTIN were public); /api/pricing-rules (commercial strategy) now staff-only; unused staff PIN-oracle removed (bypassed the MANAGER-2FA policy); guest OTP login TOCTOU race closed (conditional SENT→USED claim); staff login P2002 (guest squatted the staff email → permanent staff lockout) now links the existing user; waiting-list + influencer application rate limits; influencer commissionRate constrained to 0–1 (entering "10" credited 10× the booking amount); poojas-admin GET filters inactive for the public.
+24. Popups (FestivalCountdown/FirstVisit/FestivalPill) imported SERVER-ONLY getFeatureFlag into the client — Prisma+node:crypto shipped to every guest AND admin flag toggles never reached the site. New public /api/feature-flags/public endpoint (whitelisted flags) + popups rewired.
+25. GuestReviewForm (homepage) always sent authorEmail:""/roomSlug:"" → every default submission 400'd. Empty optionals now omitted.
+26. RoomDetailPage 7-day availability read the wrong response shape → permanently stuck placeholders. Fixed (handles both shapes).
+27. Dead "#/book" CTAs on blog posts + SEO pages (fragment never routed under the History router) → real navigation / clean URLs; SEOPage "WhatsApp Us" now actually opens WhatsApp.
+28. HomePage rendered raw i18n keys ("section.whyUs", …) on six section headers — mapped to the real keys; hero was fully hardcoded — now wired to the hero.* CMS blocks (eyebrow/headline/highlight/subheadline/bgImage).
+29. TempleTimingsWidget AM/PM parser: "4:00 - 9:00 PM" parsed as 4 AM → temples showed "Open" through the 12–4 PM closure. Start now inherits the end's meridiem (noon-exempt).
+30. Footer visitor counter polled the STAFF-ONLY /api/analytics (401 forever) — new public /api/analytics/visitors endpoint.
+31. Night audit: cash/card/UPI "collected" were fabricated (hardcoded 40/30/30 split, discrepancy 0) — now derived from actual payment methods + amounts charged, labelled "(estimated)".
+32. AdminHub: 11 fully-built sections unreachable (Night Audit, Exports, Notifications, Performance, Pooja Bookings, Pricing Rules, Gallery CMS, Maintenance, Travel Agents, Blog Scheduler, Rate Limits) — tabs added; AuditSection crashed for non-manager roles (guard added); "today's movements" used the UTC date (wrong list 00:00–05:30 IST — now local date); housekeeping/kitchen status toasts ignored failures; empty "PIN:" label removed; AdminRooms gallery/amenities editors were bound to saved values (edits invisible) — bound to drafts + dirty-check fixed; AdminCoupons ignored HTTP errors (success toasts on 400s) + hardcoded 2026 date defaults.
+33. ReservationCalendar: cancel discarded the refund outcome (failed refunds invisible) — toasts now surface REFUNDED/MANUAL_ACTION_REQUIRED; Check-In button hidden for CANCELLED/PENDING bookings.
+34. /settings page gated to MANAGER/ACCOUNTANT (its API required those roles — receptionists saw an empty list + lying toasts); SettingsPage save/delete now check responses.
+35. ContactPage now actually renders the CMS contact values (phone/map/check-in times were hardcoded); #/contact no-op links → /policies.
+36. Blog: unknown slugs rendered the FIRST post (now a not-found state); JSON-LD used legacy /#/ URLs (now clean); blog-posts GET crashed the public list if content wasn't JSON (defensive parse).
+37. EventsPage JSON-LD told Google the events are in "Guruvayur" organized by "Guruvayur Devasom Board" (Kerala authority) — corrected to Mathura / Guruvayur Dham.
+38. WhatsApp bot: "my booking" intent was unreachable (matched by the earlier generic /book/ intent) in BOTH the web bot and the Meta webhook — moved first; legacy #/ links in messages replaced with clean URLs.
+39. Misc: weather API returned Guruvayur (Kerala) coordinates for "Mathura" + 500'd on garbage dates (now 27.49/77.69 + 400); crowd-forecast date validation; ai-generate enum didn't match its own system prompts (3 prompts dead, documented types 400'd) — aligned + legacy aliases; carousel POST schema used nonexistent columns (Prisma 500) — real columns; channel-sync manual re-sync logs marked [SIMULATED] (were logged as real SUCCESS); events-admin DELETE validates id; bookings GET from/to date validation (was 500); dashboard stay dates pinned to IST (off-by-one for NRI guests); language selector added to the Navbar (was login-page-only); overlapping WhatsApp/floating buttons on desktop fixed; dead "Made by" # link fixed.
+
+Verification: npx tsc --noEmit → 0 errors; eslint on all 93 changed files → 0 errors; npx next build → compiled successfully, 150/150 pages (3 pre-existing turbopack fs-tracing warnings, unrelated).
+
+Stage Summary:
+- 93 files changed (+4006/−1338), including 3 new routes (/api/upload restored from git, /api/feature-flags/public, /api/analytics/visitors).
+- KNOWN LIMITS: per-booking edits in the Custom Invoice Generator remain preview-only (global fields now persist); ~15 dead site components left in place (harmless); dead "loading" state in page.tsx (harmless).
+- OPERATOR ACTIONS after deploy (./deploy.sh on the VPS — full deploy including db step is safe; NO schema changes this round):
+  1. Verify WEBHOOK_SECRET + CRON_SECRET are set in admin Settings (from R2 notes).
+  2. Confirm Razorpay webhook points at /api/razorpay/webhook.
+  3. Do NOT set DEMO_PAYMENTS=1 in production.
+  4. Availability of the 15 physical rooms auto-seeds on first /admin housekeeping visit.
+- Not yet deployed — commit + push to main; VPS pulls via ./deploy.sh.

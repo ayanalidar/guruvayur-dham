@@ -47,7 +47,9 @@ export async function POST(req: NextRequest) {
         channel: ch.code,
         action: "BLOCK",
         status: "SUCCESS",
-        message: `Manual re-sync: Room blocked for ${booking.guestName} (${booking.reference})`,
+        // AUDIT FIX (R3): the manual re-sync makes NO actual channel API call —
+        // logging plain SUCCESS faked the audit trail. Mark it clearly.
+        message: `[SIMULATED] Manual re-sync recorded for ${booking.guestName} (${booking.reference}) — no live channel API was contacted`,
         payload: JSON.stringify({
           reference: booking.reference,
           checkIn: booking.checkIn,

@@ -199,17 +199,27 @@ export async function POST(req: NextRequest) {
  */
 async function processMessage(phone: string, message: string): Promise<string> {
   const msg = message.toLowerCase().trim();
+  // AUDIT FIX (R3): "my booking" was matched by the earlier generic
+  // /book|room|.../ intent (it contains "book") — the reference-request
+  // response was unreachable dead code. It now runs FIRST.
 
   if (msg.match(/^(hi|hello|hey|namaskaram|namaste)/)) {
     return `Namaskaram! 🙏 Welcome to Guruvayur Dham. I can help you with:\n\n• Book a room\n• Check your booking\n• Pooja list & booking\n• Darshan timings\n• Festival dates\n• Check-in/out times\n• How to reach us\n• Dress code\n\nWhat would you like to know?`;
   }
 
+  if (msg.match(/my booking|status|reference/)) {
+    // SECURITY (F4): do NOT return booking details by phone - anyone texting
+    // the WhatsApp Business number with "my booking" would learn that phone's
+    // booking reference, dates, amount. Ask for booking reference instead
+    // (GD-XXXX is a secret known only to the actual guest).
+    return `To check your booking, please share your booking reference (starts with GD-, e.g. GD-AB12CD). You received it via WhatsApp/SMS when you booked. Lost your reference? Please call our front desk at +91-90908 20208 - we'll verify your identity before sharing details.`;
+  }
   if (msg.match(/book|room|availability|reserve/)) {
-    return `We'd love to host you! 🏨\n\nOur rooms (opposite Mata Pathwari Mandir, 3 km from Krishna Janmabhoomi):\n• King Deluxe: ₹1,250/night\n• Premium Double Bed: ₹1,450/night\n• Family Comfort Triple: ₹1,800/night\n• Family Suit/Quad Room: ₹2,450/night\n• Privilege Suite: ₹2,699/night\n\nBook instantly: https://guruvayurdham.co.in/#/rooms\n\nOr tell me your check-in date, check-out date, and number of guests.`;
+    return `We'd love to host you! 🏨\n\nOur rooms (opposite Mata Pathwari Mandir, 3 km from Krishna Janmabhoomi):\n• King Deluxe: ₹1,250/night\n• Premium Double Bed: ₹1,450/night\n• Family Comfort Triple: ₹1,800/night\n• Family Suit/Quad Room: ₹2,450/night\n• Privilege Suite: ₹2,699/night\n\nBook instantly: https://guruvayurdham.co.in/rooms\n\nOr tell me your check-in date, check-out date, and number of guests.`;
   }
 
   if (msg.match(/pooja|aarti|abhishek|bhog|offering/)) {
-    return `Sacred offerings (zero commission): 🙏\n\n• Pushpanjali · ₹21\n• Mangala Aarti · ₹51\n• Sandhya Aarti · ₹101\n• Rajbhog Aarti · ₹251\n• Abhishek · ₹1,100\n• Annadan · ₹2,100\n\nBook online: https://guruvayurdham.co.in/#/pooja`;
+    return `Sacred offerings (zero commission): 🙏\n\n• Pushpanjali · ₹21\n• Mangala Aarti · ₹51\n• Sandhya Aarti · ₹101\n• Rajbhog Aarti · ₹251\n• Abhishek · ₹1,100\n• Annadan · ₹2,100\n\nBook online: https://guruvayurdham.co.in/pooja`;
   }
 
   if (msg.match(/darshan|timing|temple time/)) {
@@ -217,7 +227,7 @@ async function processMessage(phone: string, message: string): Promise<string> {
   }
 
   if (msg.match(/festival|janmashtami|holi|diwali/)) {
-    return `Major Festivals: 🎉\n\n• Janmashtami (Aug/Sept): Krishna's birthday\n• Holi (March): Lathmar Holi in Barsana\n• Diwali (Oct/Nov): Festival of lights\n• Radhashtami (Aug/Sept)\n\nBook rooms 60+ days in advance! https://guruvayurdham.co.in/#/events`;
+    return `Major Festivals: 🎉\n\n• Janmashtami (Aug/Sept): Krishna's birthday\n• Holi (March): Lathmar Holi in Barsana\n• Diwali (Oct/Nov): Festival of lights\n• Radhashtami (Aug/Sept)\n\nBook rooms 60+ days in advance! https://guruvayurdham.co.in/events`;
   }
 
   if (msg.match(/check.?in|check.?out|time/)) {
@@ -234,20 +244,13 @@ async function processMessage(phone: string, message: string): Promise<string> {
     return `Dress Code for Mathura Temples: 👕\n\nMen:\n• Dhoti/kurta or traditional wear preferred\n• No shorts or sleeveless shirts\n\nWomen:\n• Saree, salwar kameez, or modest traditional wear\n• Cover head in some temples (especially Krishna Janmabhoomi)\n\nGeneral:\n• Remove footwear before entering\n• No leather items inside sanctum\n• Photography prohibited inside most temples`;
   }
 
-  if (msg.match(/my booking|status|reference/)) {
-    // SECURITY (F4): do NOT return booking details by phone - anyone texting
-    // the WhatsApp Business number with "my booking" would learn that phone's
-    // booking reference, dates, amount. Ask for booking reference instead
-    // (GD-XXXX is a secret known only to the actual guest).
-    return `To check your booking, please share your booking reference (starts with GD-, e.g. GD-AB12CD). You received it via WhatsApp/SMS when you booked. Lost your reference? Please call our front desk at +91-90908 20208 - we'll verify your identity before sharing details.`;
-  }
 
   // AI fallback for general questions
   try {
     const result = await chat([
       {
         role: "system",
-        content: "You are the Guruvayur Dham WhatsApp assistant in Mathura, UP. Be warm, brief, and helpful. Use Namaskaram as greeting. Keep replies under 150 words. For booking, share https://guruvayurdham.co.in/#/rooms. For urgent help, share +91-90908 20208.",
+        content: "You are the Guruvayur Dham WhatsApp assistant in Mathura, UP. Be warm, brief, and helpful. Use Namaskaram as greeting. Keep replies under 150 words. For booking, share https://guruvayurdham.co.in/rooms. For urgent help, share +91-90908 20208.",
       },
       { role: "user", content: message },
     ], { temperature: 0.6, maxTokens: 250 });

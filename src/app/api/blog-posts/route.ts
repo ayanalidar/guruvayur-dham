@@ -3,6 +3,22 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 
+/**
+ * AUDIT FIX (R3): PATCH accepts `content` as an arbitrary string, but GET
+ * JSON.parse'd it for every post — one non-JSON content write made the
+ * PUBLIC blog list 500 for all visitors. Parse defensively now.
+ */
+function safeParseContent(content: string | null): unknown {
+  if (!content) return [];
+  try {
+    const parsed = JSON.parse(content);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    return [content]; // not JSON — treat as a single paragraph
+  }
+}
+
+
 // CRITICAL: opt out of Next.js static caching — see /api/poojas-admin for rationale.
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -47,15 +63,21 @@ const UpdateBlogPostSchema = z.object({
 export async function GET(req: NextRequest) {
   const slug = req.nextUrl.searchParams.get("slug");
   if (slug) {
+    // AUDIT FIX (draft leak): by-slug lookup returned UNPUBLISHED drafts to
+    // anyone who guessed the slug. Drafts are now staff-only.
     const post = await db.blogPost.findUnique({ where: { slug } });
     if (!post) return NextResponse.json({ error: "Not found" }, { status: 404 });
-    return NextResponse.json({ post: { ...post, content: JSON.parse(post.content) } });
+    if (!post.published) {
+      const { error } = await requireStaff(req);
+      if (error) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+    return NextResponse.json({ post: { ...post, content: safeParseContent(post.content) } });
   }
   const posts = await db.blogPost.findMany({
     where: { published: true },
     orderBy: { date: "desc" },
   });
-  return NextResponse.json({ posts: posts.map(p => ({ ...p, content: JSON.parse(p.content) })) });
+  return NextResponse.json({ posts: posts.map(p => ({ ...p, content: safeParseContent(p.content) })) });
 }
 
 // POST /api/blog-posts · create new post

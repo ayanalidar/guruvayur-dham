@@ -226,14 +226,20 @@ export default function Footer() {
         <div className="container-x pb-4 text-center">
           <p className="text-[10px] text-ivory/30">
             {madeByText}{" "}
-            <a
-              href="#"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-semibold text-champagne/50 transition-colors hover:text-champagne"
-            >
-              {madeByLink}
-            </a>
+            {/* AUDIT FIX (R3): href="#" scrolled to top while pretending to
+                be an external link — render plain text unless a real URL is set. */}
+            {madeByLink && madeByLink.startsWith("http") ? (
+              <a
+                href={madeByLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-champagne/50 transition-colors hover:text-champagne"
+              >
+                {madeByLink}
+              </a>
+            ) : (
+              <span className="font-semibold text-champagne/50">{madeByLink}</span>
+            )}
           </p>
         </div>
       </div>
@@ -262,10 +268,13 @@ function VisitorCounter() {
 
   useEffect(() => {
     const fetchCount = () => {
-      fetch("/api/analytics?days=9999", { cache: "no-store" })
+      // AUDIT FIX (R3): was calling the STAFF-ONLY /api/analytics — guests
+      // always 401'd and the counter was stuck at the baseline. Use the
+      // small public counter endpoint instead.
+      fetch("/api/analytics/visitors", { cache: "no-store" })
         .then(r => r.json())
         .then(j => {
-          const trackedVisitors = j?.funnel?.visitors || 0;
+          const trackedVisitors = j?.visitors || 0;
           setCount(BASELINE + trackedVisitors);
         })
         .catch(() => setCount(BASELINE));

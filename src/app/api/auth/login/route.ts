@@ -106,12 +106,36 @@ export async function POST(req: NextRequest) {
 
     let user = await db.user.findFirst({ where: { staffId: staff.id } });
     if (!user) {
-      user = await db.user.create({
-        data: { name: staff.name, email: staff.email, phone: staff.phone, role: "STAFF", staffId: staff.id },
-      });
+      // AUDIT FIX (R3 permanent lockout): if a guest pre-registered the
+      // staff member's email/phone (User.email and User.phone are UNIQUE),
+      // this create threw P2002 and EVERY subsequent staff login 500'd
+      // until manual DB surgery. On collision, claim the existing row for
+      // this staff member instead of crashing.
+      try {
+        user = await db.user.create({
+          data: { name: staff.name, email: staff.email, phone: staff.phone, role: "STAFF", staffId: staff.id },
+        });
+      } catch (e: any) {
+        if (e?.code === "P2002") {
+          const existing = await db.user.findFirst({
+            where: { OR: [{ email: staff.email || "__none__" }, { phone: staff.phone || "__none__" }] },
+          });
+          if (existing && !existing.staffId) {
+            user = await db.user.update({
+              where: { id: existing.id },
+              data: { staffId: staff.id, role: "STAFF", name: staff.name },
+            });
+            console.warn(
+              `[auth/login] linked pre-registered user ${existing.id} to staff ${staff.id} (email/phone collision)`,
+            );
+          } else {
+            throw e;
+          }
+        } else {
+          throw e;
+        }
+      }
     }
-
-    // SECURITY (H16 + F1): MANAGER role requires 2FA IF 2FA is configured.
     // If 2FA is NOT enabled yet (first login, no TOTP set up), allow login
     // with a warning so the MANAGER can set up 2FA later.
     if (staff.role === "MANAGER") {
@@ -265,10 +289,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid OTP" }, { status: 401 });
     }
     // SECURITY (S2): mark the OTP notification as USED so it can't be replayed.
-    await db.notification.update({
-      where: { id: otpNotif.id },
+    // AUDIT FIX (R3 TOCTOU): the read (status=SENT) and this write were not
+    // atomic — two concurrent logins with the same intercepted OTP both
+    // passed. The claim is now a CONDITIONAL update: only one caller can
+    // flip SENT→USED; the loser gets count=0 → 401.
+    const claimed = await db.notification.updateMany({
+      where: { id: otpNotif.id, status: "SENT" },
       data: { status: "USED" },
     });
+    if (claimed.count === 0) {
+      return NextResponse.json({ error: "Invalid or expired OTP" }, { status: 401 });
+    }
     // Find or create user by phone
     let user = await db.user.findUnique({ where: { phone } });
     if (!user) {

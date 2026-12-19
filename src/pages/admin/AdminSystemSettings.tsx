@@ -58,7 +58,10 @@ export default function SystemSettingsPage() {
         fetch("/api/feature-flags", { cache: "no-store" }).then(r => r.json()),
       ]);
       setSettings(s.settings || []);
-      setFlags(s.flags || f.flags || []);
+      // AUDIT FIX (R3): both endpoints return `featureFlags` — the old
+      // `s.flags || f.flags` keys don't exist, so the Feature Flags tab was
+      // always empty and MAINTENANCE_MODE could not be toggled from here.
+      setFlags(f.featureFlags || s.featureFlags || []);
     } catch (e: any) {
       toast.error("Failed to load settings");
     } finally {

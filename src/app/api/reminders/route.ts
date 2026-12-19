@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 import { getSetting } from "@/lib/settings";
+import { processDueReminders, sendWhatsApp } from "@/lib/notify";
 
 const ReminderTypeEnum = z.enum([
   "CHECK_IN",
@@ -73,7 +74,9 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ reminder });
 }
 
-// PATCH /api/reminders · mark as sent (and create notification log)
+// PATCH /api/reminders · send one reminder NOW and mark it sent only on
+// real delivery (previously this stamped sent=true and logged a "SENT"
+// notification without anything ever being delivered).
 export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
@@ -86,20 +89,30 @@ export async function PATCH(req: NextRequest) {
     );
   }
   const { id } = parsed.data;
-  const reminder = await db.reminder.update({
+  const reminder = await db.reminder.findUnique({ where: { id } });
+  if (!reminder) return NextResponse.json({ error: "Reminder not found" }, { status: 404 });
+
+  const sent = await sendWhatsApp(reminder.guestPhone, reminder.message);
+  await db.reminder.update({
     where: { id },
-    data: { sent: true, sentAt: new Date() },
+    data: sent ? { sent: true, sentAt: new Date() } : { sent: false },
   });
   await db.notification.create({
     data: {
       type: reminder.channel,
       recipient: reminder.guestPhone,
       body: reminder.message,
-      status: "SENT",
-      sentAt: new Date(),
+      status: sent ? "SENT" : "FAILED",
+      sentAt: sent ? new Date() : null,
       relatedRef: reminder.bookingRef,
     },
   });
+  if (!sent) {
+    return NextResponse.json(
+      { error: "Could not deliver the reminder (WhatsApp not configured or send failed). It stays pending and will retry on the next cron run." },
+      { status: 502 }
+    );
+  }
   return NextResponse.json({ reminder });
 }
 
@@ -107,6 +120,12 @@ export async function PATCH(req: NextRequest) {
 // CRON_SECRET-protected - prevents anyone from triggering mass WhatsApp sends.
 // Secret can be set in .env or via the admin Settings UI (encrypted Setting
 // table) - read at runtime via getSetting().
+//
+// AUDIT FIX (phantom sends): this loop used to mark every due reminder SENT
+// and write "SENT" notification rows WITHOUT dispatching anything — every
+// guest reminder ever scheduled was silently discarded while the DB claimed
+// it went out. It now really sends (WhatsApp via Meta Cloud API) and only
+// marks sent=true on success; failures stay pending for the next run.
 export async function PUT(req: NextRequest) {
   // CRON_SECRET check - fail-closed.
   const cronSecret = await getSetting("CRON_SECRET");
@@ -122,25 +141,6 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const now = new Date();
-  const due = await db.reminder.findMany({
-    where: { sent: false, scheduledFor: { lte: now } },
-    take: 50,
-  });
-  let processed = 0;
-  for (const r of due) {
-    await db.reminder.update({ where: { id: r.id }, data: { sent: true, sentAt: now } });
-    await db.notification.create({
-      data: {
-        type: r.channel,
-        recipient: r.guestPhone,
-        body: r.message,
-        status: "SENT",
-        sentAt: now,
-        relatedRef: r.bookingRef,
-      },
-    });
-    processed++;
-  }
-  return NextResponse.json({ processed, total: due.length });
+  const result = await processDueReminders();
+  return NextResponse.json(result);
 }

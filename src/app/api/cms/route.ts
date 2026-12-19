@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { requireStaff } from "@/lib/auth";
+import { requireStaff, getUserFromRequest } from "@/lib/auth";
 
 // CRITICAL: opt out of Next.js's static route caching.
 // See /api/content/route.ts for the full rationale - without these flags,
@@ -159,31 +159,37 @@ export async function GET(req: NextRequest) {
   const type = req.nextUrl.searchParams.get("type");
   if (!type) return NextResponse.json({ error: "type required" }, { status: 400 });
 
+  // AUDIT FIX (R3): staff get the FULL list (including inactive items, so
+  // the admin pages can see + re-activate them); unauthenticated callers
+  // only get active/published items.
+  const session = await getUserFromRequest(req).catch(() => null);
+  const isStaff = !!session && session.role !== "GUEST";
+
   let data: any[] = [];
   switch (type) {
     case "features":
-      data = await db.feature.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" } });
+      data = await db.feature.findMany({ where: isStaff ? undefined : { active: true }, orderBy: { sortOrder: "asc" } });
       break;
     case "events":
-      data = await db.event.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" } });
+      data = await db.event.findMany({ where: isStaff ? undefined : { active: true }, orderBy: { sortOrder: "asc" } });
       break;
     case "testimonials":
-      data = await db.testimonial.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" } });
+      data = await db.testimonial.findMany({ where: isStaff ? undefined : { active: true }, orderBy: { sortOrder: "asc" } });
       break;
     case "faqs":
-      data = await db.fAQItem.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" } });
+      data = await db.fAQItem.findMany({ where: isStaff ? undefined : { active: true }, orderBy: { sortOrder: "asc" } });
       break;
     case "trustBadges":
-      data = await db.trustBadge.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" } });
+      data = await db.trustBadge.findMany({ where: isStaff ? undefined : { active: true }, orderBy: { sortOrder: "asc" } });
       break;
     case "poojas":
-      data = await db.pooja.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" } });
+      data = await db.pooja.findMany({ where: isStaff ? undefined : { active: true }, orderBy: { sortOrder: "asc" } });
       break;
     case "carousel":
-      data = await db.carouselSlide.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" } });
+      data = await db.carouselSlide.findMany({ where: isStaff ? undefined : { active: true }, orderBy: { sortOrder: "asc" } });
       break;
     case "blogPosts":
-      data = await db.blogPost.findMany({ where: { published: true }, orderBy: { date: "desc" } });
+      data = await db.blogPost.findMany({ where: isStaff ? undefined : { published: true }, orderBy: { date: "desc" } });
       break;
     default:
       return NextResponse.json({ error: `Unknown type: ${type}` }, { status: 400 });
@@ -363,13 +369,24 @@ async function fetchCmsRow(type: string, id: string): Promise<any> {
 
 /**
  * DELETE /api/cms?type=xxx&id=yyy
+ * (also accepts { type, id } in the JSON body — the admin UI sends the body
+ * form; previously that variant always 400'd and the UI toasted success.)
  */
 export async function DELETE(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const type = req.nextUrl.searchParams.get("type");
-  const id = req.nextUrl.searchParams.get("id");
+  let type = req.nextUrl.searchParams.get("type");
+  let id = req.nextUrl.searchParams.get("id");
+  if (!type || !id) {
+    try {
+      const body = await req.json();
+      if (body && typeof body.type === "string") type = body.type;
+      if (body && typeof body.id === "string") id = body.id;
+    } catch {
+      // no body — fall through to the 400 below
+    }
+  }
   if (!type || !id) return NextResponse.json({ error: "type and id required" }, { status: 400 });
 
   switch (type) {

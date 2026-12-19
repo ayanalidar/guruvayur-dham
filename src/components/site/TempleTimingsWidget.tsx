@@ -50,6 +50,14 @@ export default function TempleTimingsWidget() {
       if (eap?.toUpperCase() === "PM" && endH < 12) endH += 12;
       if (sap?.toUpperCase() === "AM" && startH === 12) startH = 0;
       if (eap?.toUpperCase() === "AM" && endH === 12) endH = 0;
+      // AUDIT FIX (R3): "4:00 - 9:00 PM" (start meridiem omitted) parsed as
+      // 4:00 AM — nearly every temple showed "Open" through the actual
+      // 12–4 PM closure. When the start has no meridiem and the end is PM
+      // (and not noon), the start inherits the PM. A 5 AM–12 PM morning
+      // session is unaffected (end == 12).
+      if (!sap && eap?.toUpperCase() === "PM" && endH !== 12 && startH < 12) {
+        startH += 12;
+      }
       const start = startH * 60 + (parseInt(sm) || 0);
       const end = endH * 60 + (parseInt(em) || 0);
       sessions.push({ start, end, label: part });

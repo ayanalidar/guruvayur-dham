@@ -56,22 +56,37 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
-  const { poojaId, poojaName, guestName, guestPhone, guestEmail, preferredDate, amount, notes } = parsed.data;
+  const { poojaId, poojaName, guestName, guestPhone, guestEmail, preferredDate, notes } = parsed.data;
+
+  // AUDIT FIX (client-controlled amount): the pooja amount was stored
+  // as-is from the client. The price now comes from the Pooja catalog row.
+  const pooja = await db.pooja.findUnique({ where: { id: poojaId } });
+  if (!pooja) {
+    return NextResponse.json({ error: `Pooja ${poojaName} not found in the catalog` }, { status: 404 });
+  }
+  const amount = pooja.price ?? 0;
+
+  // AUDIT FIX (invalid date → 500): validate the date before Date().
+  const poojaDate = new Date(preferredDate);
+  if (isNaN(poojaDate.getTime())) {
+    return NextResponse.json({ error: "Invalid preferredDate" }, { status: 400 });
+  }
+
   const ref = generateRef("PB");
   const booking = await db.poojaBooking.create({
     data: {
       reference: ref,
-      poojaId, poojaName,
+      poojaId, poojaName: pooja.name || poojaName,
       guestName, guestPhone, guestEmail: guestEmail || null,
-      preferredDate: new Date(preferredDate),
+      preferredDate: poojaDate,
       amount,
       notes: notes || null,
       status: "SCHEDULED",
     },
   });
-  // Create reminder for pooja day
-  const poojaDate = new Date(preferredDate);
-  pooyaReminder(poojaDate, guestName, guestPhone, poojaName, ref);
+  // Create reminder for pooja day (AUDIT FIX: was called without .catch —
+  // a DB failure here was an unhandled rejection that could crash the route).
+  pooyaReminder(poojaDate, guestName, guestPhone, pooja.name || poojaName, ref).catch(() => {});
   // Send notification
   await db.notification.create({
     data: {

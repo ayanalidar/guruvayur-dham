@@ -1,20 +1,26 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { db } from "@/lib/db";
 import { generateToken } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limiter";
+import { sendTransactionalEmail } from "@/lib/notify";
 
 /**
  * POST /api/auth/forgot-password
  * body: { email }
- * Generates a reset token and queues a reset email.
+ * Generates a reset token and SENDS the reset email.
+ *
+ * AUDIT FIX (user lockout): the route used to only queue a Notification
+ * row — nothing in the codebase ever delivered it, so the response's
+ * "a reset link has been sent" was false and users were locked out until
+ * staff manually mined the notifications table. The email is now actually
+ * sent (after the response, via after()), and the row's status reflects
+ * the real result.
  *
  * SECURITY:
  * - Always returns the same response shape - does NOT reveal whether the
  *   email exists (prevents enumeration).
  * - Rate limited: 3 requests/hour per IP (prevents enumeration + spam).
  * - demoResetUrl returned ONLY in dev/demo (NODE_ENV !== "production").
- *   In production, the reset URL is only in the queued notification (which
- *   requires staff auth to read via /api/notifications).
  */
 export async function POST(req: NextRequest) {
   // Rate limit - prevents enumeration + spam.
@@ -27,7 +33,7 @@ export async function POST(req: NextRequest) {
   }
 
   const { email } = await req.json();
-  if (!email) {
+  if (!email || typeof email !== "string") {
     return NextResponse.json({ error: "Email required" }, { status: 400 });
   }
 
@@ -46,18 +52,36 @@ export async function POST(req: NextRequest) {
   });
 
   const resetUrl = `${req.nextUrl.origin}/#/reset-password?token=${token}`;
+  const subject = "Password Reset · Guruvayur Dham";
+  const bodyText = `Namaskaram ${user.name},\n\nWe received a request to reset your password. Click the link below to set a new password:\n\n${resetUrl}\n\nThis link expires in 1 hour. If you didn't request this, you can safely ignore this email.\n\nGuruvayur Dham Team`;
 
-  // Queue the reset email. The notification body contains the reset URL, but
-  // /api/notifications now requires staff auth (Phase A C4 fix).
-  await db.notification.create({
-    data: {
-      type: "EMAIL",
-      recipient: email,
-      subject: "Password Reset · Guruvayur Dham",
-      body: `Namaskaram ${user.name},\n\nWe received a request to reset your password. Click the link below to set a new password:\n\n${resetUrl}\n\nThis link expires in 1 hour. If you didn't request this, you can safely ignore this email.\n\nGuruvayur Dham Team`,
-      status: "QUEUED",
-      relatedRef: `RESET-${token.slice(0, 8)}`,
-    },
+  // Audit trail row first — its status will reflect the REAL send result.
+  const notification = await db.notification
+    .create({
+      data: {
+        type: "EMAIL",
+        recipient: email,
+        subject,
+        body: bodyText,
+        status: "QUEUED",
+        relatedRef: `RESET-${token.slice(0, 8)}`,
+      },
+    })
+    .catch(() => null);
+
+  // Actually send the email after the response so a slow mail API can't
+  // be used to timing-probe which emails exist.
+  after(async () => {
+    const sent = await sendTransactionalEmail({ to: email, subject, text: bodyText });
+    if (!sent) console.error("[forgot-password] reset email failed to send for", email);
+    if (notification) {
+      await db.notification
+        .update({
+          where: { id: notification.id },
+          data: sent ? { status: "SENT", sentAt: new Date() } : { status: "QUEUED" },
+        })
+        .catch(() => {});
+    }
   });
 
   const isDev = process.env.NODE_ENV !== "production";

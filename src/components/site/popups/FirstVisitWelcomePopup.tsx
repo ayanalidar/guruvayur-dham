@@ -5,7 +5,6 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Sparkles, X, ChevronRight, Copy, Check } from "lucide-react";
 import { useContent } from "@/lib/use-cms";
 import { useHashRoute } from "@/lib/router";
-import { getFeatureFlag } from "@/lib/settings";
 import { useAnalytics } from "@/lib/use-analytics";
 import { toast } from "sonner";
 
@@ -54,7 +53,13 @@ export default function FirstVisitWelcomePopup() {
     // Don't show on admin/login routes
     if (path.startsWith("/admin") || path === "/login") return;
 
-    getFeatureFlag("FIRST_VISIT_POPUP").then(setEnabled);
+    // AUDIT FIX (R3): server-only getFeatureFlag was imported into the
+    // client bundle — in the browser it always fell back to the default and
+    // the admin toggle never reached the site. Use the public flags endpoint.
+    fetch("/api/feature-flags/public", { cache: "no-store" })
+      .then(r => r.json())
+      .then(j => setEnabled(j?.flags?.FIRST_VISIT_POPUP !== false))
+      .catch(() => setEnabled(false));
 
     // Only show on first browser visit (localStorage flag, ever)
     if (localStorage.getItem(STORAGE_KEY)) return;

@@ -143,28 +143,9 @@ export async function PATCH(req: NextRequest) {
   return NextResponse.json({ staff: safeStaff });
 }
 
-// PUT /api/staff · login with PIN - rate limited to prevent brute force
-export async function PUT(req: NextRequest) {
-  // 5 attempts per minute per IP - 4-digit PINs have 10,000 combinations,
-  // so this makes brute force impractical (would take ~33 hours).
-  const rl = await rateLimit(req, { window: 60, max: 5, key: "staff-pin-login" });
-  if (!rl.ok) {
-    return NextResponse.json(
-      { error: "Too many login attempts. Please wait a minute." },
-      { status: 429 }
-    );
-  }
-
-  const { pin } = await req.json();
-  if (!pin || typeof pin !== "string") {
-    return NextResponse.json({ error: "PIN required" }, { status: 400 });
-  }
-  const staff = await db.staffUser.findFirst({ where: { pin, active: true } });
-  if (!staff) {
-    return NextResponse.json({ error: "Invalid PIN" }, { status: 401 });
-  }
-  await db.staffUser.update({ where: { id: staff.id }, data: { lastLoginAt: new Date() } });
-  return NextResponse.json({
-    staff: { id: staff.id, name: staff.name, role: staff.role, email: staff.email },
-  });
-}
+// PUT /api/staff (PIN login) — REMOVED (audit R3).
+// This handler returned staff id/name/role/email for a valid PIN WITHOUT
+// creating a session and WITHOUT the MANAGER-2FA gate enforced by
+// /api/auth/login — an unused PIN-oracle that leaked the manager's
+// identity/email and bypassed the 2FA policy. No page called it (verified).
+// Staff login lives exclusively in /api/auth/login (type: "staff").

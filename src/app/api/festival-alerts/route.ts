@@ -1,6 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { rateLimit } from "@/lib/rate-limiter";
+
+// AUDIT FIX: public POST had no schema and no rate limit — unbounded
+// guestName/phone/festivals strings (DB bloat, spam queue pollution).
+const CreateFestivalAlertSchema = z.object({
+  guestName: z.string().min(1).max(200),
+  guestPhone: z.string().min(1).max(30),
+  guestEmail: z.string().email().max(200).optional(),
+  festivals: z.array(z.string().max(100)).max(20).default([]),
+  notifyDays: z.string().max(50).optional(),
+});
 
 // GET /api/festival-alerts · list opt-ins
 export async function GET(req: NextRequest) {
@@ -13,7 +25,14 @@ export async function GET(req: NextRequest) {
 
 // POST /api/festival-alerts · opt in to festival alerts
 export async function POST(req: NextRequest) {
-  const body = await req.json();
+  const rl = await rateLimit(req, { window: 3600, max: 5, key: "festival-alerts" });
+  if (!rl.ok) return NextResponse.json({ error: "Too many requests. Please try later." }, { status: 429 });
+
+  const parsed = CreateFestivalAlertSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid input", details: parsed.error.flatten() }, { status: 400 });
+  }
+  const body = parsed.data;
   const alert = await db.festivalAlert.create({
     data: {
       guestName: body.guestName,

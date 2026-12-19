@@ -5,11 +5,14 @@ import { rateLimit } from "@/lib/rate-limiter";
 import { requireStaff, generateRef } from "@/lib/auth";
 import { broadcastToChannels } from "@/lib/channel-sync";
 import { calculateRoomPrice } from "@/lib/pricing";
+import { processCancellation } from "@/lib/cancellation";
 
 // CRITICAL: force-dynamic — bookings must never be statically cached.
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
+
+const MAX_NIGHTS = 30;
 
 const CreateBookingSchema = z.object({
   roomSlug: z.string().min(1).max(200),
@@ -18,13 +21,38 @@ const CreateBookingSchema = z.object({
   guestEmail: z.string().email().optional(),
   checkIn: z.string().min(1),
   checkOut: z.string().min(1),
-  guests: z.coerce.number().int().min(1).optional(),
+  guests: z.coerce.number().int().min(1).max(20).optional(),
   source: z.string().max(50).default("DIRECT"),
   channelBookingId: z.string().max(200).optional(),
   notes: z.string().optional(),
   paymentMethod: z.enum(["RAZORPAY_FULL", "RAZORPAY_ADVANCE", "COD"]).optional(),
   advanceAmount: z.coerce.number().min(0).optional(),
 });
+
+/** Safely parse the request body as JSON (a non-JSON body must 400, not 500). */
+async function safeJsonBody(req: NextRequest): Promise<any | null> {
+  try {
+    return await req.json();
+  } catch {
+    return null;
+  }
+}
+
+/** Parse a stay date ("YYYY-MM-DD") as UTC midnight - timezone-safe. */
+function parseStayDate(s: string): Date {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(`${s}T00:00:00.000Z`);
+  const d = new Date(s);
+  if (!isNaN(d.getTime())) d.setUTCHours(0, 0, 0, 0);
+  return d;
+}
+function addDays(d: Date, i: number): Date {
+  return new Date(d.getTime() + i * 24 * 60 * 60 * 1000);
+}
+function todayUTC(): Date {
+  const t = new Date();
+  t.setUTCHours(0, 0, 0, 0);
+  return t;
+}
 
 // GET /api/bookings · list all bookings (optional filters: ?status, ?source, ?from, ?to, ?search)
 // ?search searches guestName, guestPhone, guestEmail, and reference fields
@@ -43,9 +71,16 @@ export async function GET(req: NextRequest) {
   if (status) where.status = status;
   if (source) where.source = source;
   if (from || to) {
+    // AUDIT FIX (R3): garbage `from`/`to` values (e.g. ?from=abc) produced
+    // Invalid Date objects that crashed Prisma with a 500. Validate first.
+    const fromDate = from ? new Date(from) : null;
+    const toDate = to ? new Date(to) : null;
+    if ((from && isNaN(fromDate!.getTime())) || (to && isNaN(toDate!.getTime()))) {
+      return NextResponse.json({ error: "Invalid from/to date - use YYYY-MM-DD" }, { status: 400 });
+    }
     where.checkIn = {};
-    if (from) where.checkIn.gte = new Date(from);
-    if (to) where.checkIn.lte = new Date(to);
+    if (fromDate) where.checkIn.gte = fromDate;
+    if (toDate) where.checkIn.lte = toDate;
   }
   // Search filter - matches guest name, phone, email, or booking reference
   if (search) {
@@ -66,15 +101,26 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ bookings });
 }
 
-// POST /api/bookings · create a new booking (from any source - guests via /book, staff, channel managers)
-// body: { roomSlug, guestName, guestPhone, guestEmail?, checkIn, checkOut, guests, source, channelBookingId?, notes? }
-// This is the CORE function · when a booking is made here, it broadcasts BLOCK to all channels.
+// POST /api/bookings · create a booking from an administrative source
+// (staff manual booking, channel manager entry).
+//
+// SECURITY (this endpoint used to be UNAUTHENTICATED and created CONFIRMED
+// bookings with paymentMethod=RAZORPAY_* without any payment - a free-booking
+// bypass). It now requires a staff session. Guests use /api/guest-booking
+// (with real payment verification); walk-ins use /api/walkin; channel
+// simulations use /api/channel-inbox.
 export async function POST(req: NextRequest) {
-  // Rate limit guest self-bookings to prevent spam (5 per minute per IP).
-  const rl = await rateLimit(req, { window: 60, max: 5 });
+  const { session, error: authError } = await requireStaff(req);
+  if (authError) return authError;
+
+  // Rate limit (prevents accidental loops even for authenticated staff).
+  const rl = await rateLimit(req, { window: 60, max: 5, key: "bookings-create" });
   if (!rl.ok) return NextResponse.json({ error: "Too many booking attempts. Please wait a minute." }, { status: 429 });
 
-  const parsed = CreateBookingSchema.safeParse(await req.json());
+  const body = await safeJsonBody(req);
+  if (!body) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+
+  const parsed = CreateBookingSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -90,108 +136,97 @@ export async function POST(req: NextRequest) {
   const room = await db.room.findUnique({ where: { slug: roomSlug } });
   if (!room) return NextResponse.json({ error: "Room not found" }, { status: 404 });
 
-  const ci = new Date(checkIn);
-  const co = new Date(checkOut);
-  ci.setHours(0, 0, 0, 0);
-  co.setHours(0, 0, 0, 0);
-
+  const ci = parseStayDate(checkIn);
+  const co = parseStayDate(checkOut);
+  if (isNaN(ci.getTime()) || isNaN(co.getTime())) {
+    return NextResponse.json({ error: "Invalid check-in/check-out date" }, { status: 400 });
+  }
   if (co <= ci) return NextResponse.json({ error: "Check-out must be after check-in" }, { status: 400 });
-
   const nights = Math.round((co.getTime() - ci.getTime()) / (1000 * 60 * 60 * 24));
-
-  // ===== CHECK AVAILABILITY =====
-  for (let i = 0; i < nights; i++) {
-    const d = new Date(ci);
-    d.setDate(d.getDate() + i);
-    const av = await db.availability.findUnique({ where: { roomId_date: { roomId: room.id, date: d } } });
-    if (!av || av.available <= 0) {
-      return NextResponse.json({
-        error: `Room not available on ${d.toDateString()}`,
-        date: d.toISOString(),
-      }, { status: 409 });
-    }
+  if (nights > MAX_NIGHTS) {
+    return NextResponse.json({ error: `Bookings are limited to ${MAX_NIGHTS} nights.` }, { status: 400 });
+  }
+  if (guests && guests > room.capacity) {
+    return NextResponse.json(
+      { error: `${room.name} accommodates up to ${room.capacity} guests.` },
+      { status: 400 }
+    );
   }
 
-  // ===== CREATE BOOKING =====
-  const ref = generateRef("GD");
-  // SECURITY (Round 3 F3 fix): use calculateRoomPrice for proper dynamic pricing
-  // (weekend surge, early-bird, last-minute, festival, coupons) - was flat
-  // room.price * ratePlan.priceModifier * nights.
+  // Dynamic price + channel rate-plan markup.
   const pricing = await calculateRoomPrice(roomSlug, ci, co);
-  // Apply channel markup on top of dynamic price (rate plan modifier).
   const ratePlan = await db.ratePlan.findUnique({
     where: { roomId_channelPartner: { roomId: room.id, channelPartner: source } },
-  });
+  }).catch(() => null);
   const modifier = ratePlan?.priceModifier ?? 1.0;
   const amount = Math.round(pricing.totalPrice * modifier);
 
-  // SECURITY (Round 3 S20 fix): wrap check+create+decrement in a transaction
-  // using conditional updateMany (atomic) - prevents TOCTOU race where two
-  // concurrent bookings both pass the availability check and the room's
-  // available count goes negative.
-  const booking = await db.booking.create({
-    data: {
-      reference: ref,
-      roomId: room.id,
-      guestName, guestPhone, guestEmail: guestEmail || null,
-      checkIn: ci, checkOut: co,
-      nights, guests: guests || 2,
-      amount,
-      source,
-      channelBookingId: channelBookingId || null,
-      notes: notes || JSON.stringify({
-        basePrice: pricing.totalPrice,
-        channelModifier: modifier,
-        pricingBreakdown: pricing.breakdown.map(b => ({ date: "", base: b.basePrice, final: b.finalPrice, rules: b.appliedRules })),
-      }),
-      paymentMethod: paymentMethod || null,
-      advanceAmount: advanceAmount || null,
-      advancePaid: paymentMethod === "RAZORPAY_FULL" || paymentMethod === "RAZORPAY_ADVANCE",
-      // Status: CONFIRMED if advance/full payment made, PENDING if COD
-      status: paymentMethod === "COD" ? "PENDING" : "CONFIRMED",
-    },
-  });
-
-  // ===== BLOCK AVAILABILITY (atomic conditional decrement) =====
-  // For each night, decrement availability ONLY if available > 0.
-  // If any night fails (returns count=0), the room was sold out between
-  // our check above and now (race condition) - abort and 409.
-  for (let i = 0; i < nights; i++) {
-    const d = new Date(ci);
-    d.setDate(d.getDate() + i);
-    const result = await db.availability.updateMany({
-      where: {
-        roomId: room.id,
-        date: d,
-        available: { gt: 0 },
+  // ===== ATOMIC: booking create + availability block =====
+  // Ensures availability rows exist (missing row = fully available), then
+  // conditionally decrements each night (available > 0). If any night is
+  // sold out, the WHOLE transaction rolls back - no phantom bookings, no
+  // negative availability, no manual compensation loops.
+  const ref = generateRef("GD");
+  let booking;
+  try {
+    booking = await db.$transaction(
+      async (tx) => {
+        const stayDates = Array.from({ length: nights }, (_, i) => addDays(ci, i));
+        await tx.availability.createMany({
+          data: stayDates.map((d) => ({ roomId: room.id, date: d, available: room.totalUnits })),
+          skipDuplicates: true,
+        });
+        for (const d of stayDates) {
+          const result = await tx.availability.updateMany({
+            where: { roomId: room.id, date: d, available: { gt: 0 } },
+            data: { available: { decrement: 1 }, lockedBy: ref },
+          });
+          if (result.count === 0) {
+            const err = new Error("ROOM_SOLD_OUT") as Error & { soldOutDate?: Date };
+            err.soldOutDate = d;
+            throw err;
+          }
+        }
+        return await tx.booking.create({
+          data: {
+            reference: ref,
+            roomId: room.id,
+            guestName, guestPhone, guestEmail: guestEmail || null,
+            checkIn: ci, checkOut: co,
+            nights, guests: guests || 2,
+            amount,
+            source,
+            channelBookingId: channelBookingId || null,
+            notes: notes || JSON.stringify({
+              basePrice: pricing.totalPrice,
+              channelModifier: modifier,
+              createdBy: session?.user?.name || "staff",
+              pricingBreakdown: pricing.breakdown.map(b => ({ date: "", base: b.basePrice, final: b.finalPrice, rules: b.appliedRules })),
+            }),
+            paymentMethod: paymentMethod || null,
+            advanceAmount: advanceAmount || null,
+            advancePaid: paymentMethod === "RAZORPAY_FULL" || paymentMethod === "RAZORPAY_ADVANCE",
+            // Status: CONFIRMED if advance/full payment recorded, PENDING if COD.
+            // (Staff-created bookings are offline agreements - no online
+            // payment verification applies here.)
+            status: paymentMethod === "COD" ? "PENDING" : "CONFIRMED",
+          },
+        });
       },
-      data: {
-        available: { decrement: 1 },
-        lockedBy: booking.reference,
-      },
-    });
-    if (result.count === 0) {
-      // Race lost - another booking grabbed the last room. Roll back our booking.
-      await db.booking.delete({ where: { id: booking.id } }).catch(() => {});
-      // Also roll back any availability decrements we already made for prior nights.
-      for (let j = 0; j < i; j++) {
-        const rd = new Date(ci);
-        rd.setDate(rd.getDate() + j);
-        await db.availability.update({
-          where: { roomId_date: { roomId: room.id, date: rd } },
-          data: { available: { increment: 1 } },
-        }).catch(() => {});
-      }
+      { timeout: 20000 },
+    );
+  } catch (err: any) {
+    if (err?.soldOutDate) {
       return NextResponse.json({
-        error: `Room just sold out on ${d.toDateString()} - please try another date`,
-        date: d.toISOString(),
+        error: `Room just sold out on ${err.soldOutDate.toDateString()} - please try another date`,
+        date: err.soldOutDate.toISOString(),
       }, { status: 409 });
     }
+    console.error("[POST /api/bookings] transaction failed:", err?.message || err);
+    return NextResponse.json({ error: "Booking failed - please try again" }, { status: 500 });
   }
 
   // ===== BROADCAST SYNC TO ALL CHANNEL PARTNERS (uses shared helper) =====
-  // SECURITY (Round 3 F6 fix): use broadcastToChannels() instead of inline
-  // duplicate - ensures [SIMULATED] prefix is shown in admin dashboard.
   const syncResults = await broadcastToChannels({
     bookingId: booking.id,
     bookingRef: ref,
@@ -201,11 +236,9 @@ export async function POST(req: NextRequest) {
     checkOut: co,
     sourceChannel: source,
     action: "BLOCK",
-  });
+  }).catch(() => []);
 
   // ===== BROADCAST REALTIME EVENT (booking:new) =====
-  // SECURITY (Round 3 F7 fix): fire booking:new so admin dashboards see all
-  // new bookings live (was: only fired from /api/guest-booking).
   try {
     await fetch(`${process.env.REALTIME_URL || "http://localhost:3003"}/broadcast`, {
       method: "POST",
@@ -238,6 +271,11 @@ export async function POST(req: NextRequest) {
  * Deletes a booking AND restores room availability (increments available
  * count back for each night that was blocked).
  *
+ * If the guest had PAID online (Razorpay full/advance), the paid amount is
+ * REFUNDED automatically before deletion (skip with ?refund=0). If the
+ * automatic refund fails, an urgent staff notification is created so a
+ * human processes it manually - money is never silently retained.
+ *
  * AUTH: requires staff session.
  */
 export async function DELETE(req: NextRequest) {
@@ -246,41 +284,71 @@ export async function DELETE(req: NextRequest) {
 
   const id = req.nextUrl.searchParams.get("id");
   if (!id) return NextResponse.json({ error: "Booking id required" }, { status: 400 });
+  const skipRefund = req.nextUrl.searchParams.get("refund") === "0";
 
   try {
-    // Find the booking (include room for channel sync)
+    // Find the booking (include room for channel sync + refund context)
     const booking = await db.booking.findUnique({
       where: { id },
-      select: {
-        id: true, reference: true, roomId: true, room: { select: { slug: true } },
-        checkIn: true, checkOut: true, nights: true, status: true, source: true,
-        guestName: true,
-      },
+      include: { room: { select: { slug: true, name: true, totalUnits: true } } },
     });
 
     if (!booking) {
       return NextResponse.json({ error: "Booking not found" }, { status: 404 });
     }
 
-    // ===== RESTORE AVAILABILITY =====
-    // Increment available count for each night that was blocked.
-    const ci = new Date(booking.checkIn);
-    const co = new Date(booking.checkOut);
-    ci.setHours(0, 0, 0, 0);
-    co.setHours(0, 0, 0, 0);
-    const nights = booking.nights || Math.round((co.getTime() - ci.getTime()) / (1000 * 60 * 60 * 24));
-
-    for (let i = 0; i < nights; i++) {
-      const d = new Date(ci);
-      d.setDate(d.getDate() + i);
-      await db.availability.update({
-        where: { roomId_date: { roomId: booking.roomId, date: d } },
-        data: { available: { increment: 1 } },
-      }).catch(() => {}); // silently skip if availability row doesn't exist
+    // ===== REFUND (only for active paid bookings) =====
+    // If the booking was already CANCELLED, the refund was handled by the
+    // cancellation flow - don't refund twice.
+    let refundResult: any = null;
+    // AUDIT FIX (R3 stale-status race): when a concurrent request cancelled
+    // this booking between our read and the claim, `booking.status` above is
+    // STALE (still CONFIRMED) — the manual restore loop below then ran anyway
+    // and incremented availability a SECOND time for nights the concurrent
+    // cancellation had already restored. Track the concurrent-cancel outcome
+    // explicitly so the manual restore is skipped in that case.
+    let cancelledConcurrently = false;
+    if (!skipRefund && booking.status !== "CANCELLED") {
+      try {
+        refundResult = await processCancellation({
+          booking,
+          reason: "Booking deleted by staff - full refund of amount paid",
+          refundMode: "FULL",
+          actorName: session?.user?.name,
+        });
+      } catch (e: any) {
+        // AUDIT FIX (race): a concurrent request cancelled it between our
+        // read and the cancellation claim. Not an error for DELETE — the
+        // refund is already being handled by that request; just delete.
+        if (e?.message !== "ALREADY_CANCELLED") throw e;
+        refundResult = null;
+        cancelledConcurrently = true;
+      }
     }
 
-    // ===== BROADCAST CANCELLATION TO CHANNELS =====
-    if (booking.status !== "CANCELLED") {
+    // ===== RESTORE AVAILABILITY (if not already restored by cancellation) =====
+    // AUDIT FIX (double restore): an ALREADY-CANCELLED booking's nights were
+    // restored by processCancellation when it was cancelled — the manual
+    // loop below used to run anyway and incremented availability a SECOND
+    // time, pushing `available` above the physical room count (overbooking).
+    // The manual restore now only runs for NON-cancelled bookings.
+    let restored = refundResult?.availabilityRestored ?? 0;
+    if (!refundResult && !cancelledConcurrently && booking.status !== "CANCELLED") {
+      const ci = new Date(booking.checkIn);
+      ci.setUTCHours(0, 0, 0, 0);
+      const nights = booking.nights || 0;
+      const totalUnits = booking.room.totalUnits || 1;
+      for (let i = 0; i < nights; i++) {
+        const d = addDays(ci, i);
+        // Cap at totalUnits — never restore more than physically exists.
+        await db.availability.updateMany({
+          where: { roomId: booking.roomId, date: d, available: { lt: totalUnits } },
+          data: { available: { increment: 1 }, lockedBy: null },
+        }).catch(() => {}); // silently skip if availability row doesn't exist
+      }
+      restored = nights;
+
+      // Broadcast UNBLOCK (only if it wasn't already done by processCancellation)
       await broadcastToChannels({
         bookingId: booking.id,
         bookingRef: booking.reference,
@@ -294,10 +362,6 @@ export async function DELETE(req: NextRequest) {
     }
 
     // ===== DELETE RELATED RECORDS FIRST (foreign key constraints) =====
-    // Booking has relations: SyncLog[], Invoice?, ReviewRequest?
-    // Must delete these BEFORE deleting the booking, otherwise Prisma
-    // throws P2003 (Foreign key constraint failed) → empty response body
-    // → "Unexpected end of JSON input" on the client.
     await db.syncLog.deleteMany({ where: { bookingId: id } }).catch(() => {});
     await db.invoice.deleteMany({ where: { bookingId: id } }).catch(() => {});
     await db.reviewRequest.deleteMany({ where: { bookingRef: booking.reference } }).catch(() => {});
@@ -323,7 +387,17 @@ export async function DELETE(req: NextRequest) {
       id: booking.id,
       reference: booking.reference,
       deletedBy: session?.user?.name || null,
-      availabilityRestored: nights,
+      availabilityRestored: restored,
+      ...(refundResult
+        ? {
+            refund: {
+              status: refundResult.refundStatus,
+              amount: refundResult.refundAmount,
+              paidAmount: refundResult.paidAmount,
+              refundId: refundResult.refundId,
+            },
+          }
+        : {}),
     });
   } catch (err: any) {
     // Catch ANY error — return proper JSON so the client can display it
@@ -342,12 +416,28 @@ export async function DELETE(req: NextRequest) {
  * Updates a booking's status or other fields.
  * body: { id, status?, paymentMethod?, roomNumber?, arrivalTime?, departureTime?, notes? }
  *
+ * Status-transition semantics (previously broken):
+ *   - → CANCELLED: releases blocked availability on every night, broadcasts
+ *     UNBLOCK to channels, and processes the policy refund on the amount
+ *     the guest actually paid (advance for 20%-paid bookings). This used
+ *     to leave rooms blocked forever.
+ *   - CANCELLED → CONFIRMED/PENDING: re-blocks availability (fails with 409
+ *     if the room has since sold out).
+ *   - CANCELLED → CHECKED_IN/CHECKED_OUT: rejected (nonsensical).
+ *
  * AUTH: requires staff session.
  */
 const UpdateBookingSchema = z.object({
   id: z.string().min(1),
-  status: z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "CHECKED_OUT", "CANCELLED"]).optional(),
-  paymentMethod: z.string().max(50).optional(),
+  // AUDIT FIX (R3): ON_HOLD is a real status (set from the reservation
+  // grid's /api/admin/reservations) — bookings put ON_HOLD rendered a blank
+  // option in the AdminBookings select and selecting it 400'd. Accept it
+  // here too (no availability change: a hold is not a cancellation).
+  status: z.enum(["PENDING", "ON_HOLD", "CONFIRMED", "CHECKED_IN", "CHECKED_OUT", "CANCELLED"]).optional(),
+  // AUDIT FIX: paymentMethod accepted ANY string (a typo like "RAZORPAY_ADVACE"
+  // silently made getPaidAmount() treat an online booking as cash → ₹0
+  // refund computation). Restrict to the known set.
+  paymentMethod: z.enum(["RAZORPAY_FULL", "RAZORPAY_ADVANCE", "RAZORPAY", "UPI", "CARD", "COD", "CASH"]).optional(),
   roomNumber: z.string().max(50).optional(),
   arrivalTime: z.string().max(50).optional(),
   departureTime: z.string().max(50).optional(),
@@ -358,24 +448,120 @@ const UpdateBookingSchema = z.object({
 });
 
 export async function PATCH(req: NextRequest) {
-  const { error } = await requireStaff(req);
+  const { session, error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateBookingSchema.safeParse(await req.json());
+  const body = await safeJsonBody(req);
+  if (!body) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+
+  const parsed = UpdateBookingSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid input", details: parsed.error.flatten() }, { status: 400 });
   }
 
-  const { id, ...updates } = parsed.data;
+  const { id, status: newStatus, ...updates } = parsed.data;
   const updateData: any = {};
   for (const [key, value] of Object.entries(updates)) {
     if (value !== undefined) updateData[key] = value;
   }
+  if (newStatus !== undefined) updateData.status = newStatus;
 
   if (Object.keys(updateData).length === 0) {
     return NextResponse.json({ error: "No fields to update" }, { status: 400 });
   }
 
+  // Fetch current state to evaluate the transition.
+  const existing = await db.booking.findUnique({
+    where: { id },
+    include: { room: { select: { slug: true, name: true, totalUnits: true } } },
+  });
+  if (!existing) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+
+  const oldStatus = existing.status;
+
+  // ── Invalid transitions ────────────────────────────────────────────
+  if (oldStatus === "CANCELLED" && (newStatus === "CHECKED_IN" || newStatus === "CHECKED_OUT")) {
+    return NextResponse.json(
+      { error: "A cancelled booking cannot be checked in/out. Restore it to CONFIRMED first." },
+      { status: 400 }
+    );
+  }
+
+  // ── CANCELLED → active: re-block availability ─────────────────────
+  if (oldStatus === "CANCELLED" && newStatus && newStatus !== "CANCELLED") {
+    try {
+      await db.$transaction(
+        async (tx) => {
+          const ci = new Date(existing.checkIn);
+          ci.setUTCHours(0, 0, 0, 0);
+          const stayDates = Array.from({ length: existing.nights || 0 }, (_, i) => addDays(ci, i));
+          await tx.availability.createMany({
+            data: stayDates.map((d) => ({ roomId: existing.roomId, date: d, available: existing.room.totalUnits })),
+            skipDuplicates: true,
+          });
+          for (const d of stayDates) {
+            const result = await tx.availability.updateMany({
+              where: { roomId: existing.roomId, date: d, available: { gt: 0 } },
+              data: { available: { decrement: 1 }, lockedBy: existing.reference },
+            });
+            if (result.count === 0) {
+              const err = new Error("ROOM_SOLD_OUT") as Error & { soldOutDate?: Date };
+              err.soldOutDate = d;
+              throw err;
+            }
+          }
+        },
+        { timeout: 20000 },
+      );
+    } catch (err: any) {
+      if (err?.soldOutDate) {
+        return NextResponse.json({
+          error: `Cannot restore booking: ${existing.room.name} is sold out on ${err.soldOutDate.toDateString()}.`,
+        }, { status: 409 });
+      }
+      console.error("[PATCH /api/bookings] re-block failed:", err?.message || err);
+      return NextResponse.json({ error: "Failed to restore booking - no changes made" }, { status: 500 });
+    }
+  }
+
+  // ── → CANCELLED: full cancellation flow (availability + refund) ────
+  let cancellation: Awaited<ReturnType<typeof processCancellation>> | null = null;
+  if (newStatus === "CANCELLED" && oldStatus !== "CANCELLED") {
+    try {
+      cancellation = await processCancellation({
+        booking: existing,
+        reason: `Status changed to CANCELLED by ${session?.user?.name || "staff"} via bookings panel`,
+        refundMode: "POLICY",
+        actorName: session?.user?.name,
+      });
+    } catch (e: any) {
+      // AUDIT FIX (race): double-click / two tabs both flipped to CANCELLED —
+      // the second request must not 500 (and must not double-refund).
+      if (e?.message === "ALREADY_CANCELLED") {
+        return NextResponse.json(
+          { error: "This booking was just cancelled by another request. Refresh to see the current state." },
+          { status: 409 },
+        );
+      }
+      throw e;
+    }
+    // processCancellation already wrote status=CANCELLED + audit note;
+    // apply any OTHER requested fields on top.
+    const { status: _drop, ...rest } = updateData;
+    void _drop;
+    if (Object.keys(rest).length === 0) {
+      const refreshed = await db.booking.findUnique({ where: { id }, include: { room: true } });
+      return NextResponse.json({ booking: refreshed, cancellation });
+    }
+    const updated = await db.booking.update({
+      where: { id },
+      data: rest,
+      include: { room: true },
+    });
+    return NextResponse.json({ booking: updated, cancellation });
+  }
+
+  // ── Regular update ─────────────────────────────────────────────────
   const updated = await db.booking.update({
     where: { id },
     data: updateData,

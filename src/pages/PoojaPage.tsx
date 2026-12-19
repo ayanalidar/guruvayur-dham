@@ -116,7 +116,7 @@ export default function PoojaPage() {
           </div>
 
           <p className="mx-auto mt-10 max-w-2xl text-center text-xs text-ivory/50">
-            * All pooja bookings are subject to temple availability and confirmation by the Guruvayur Devaswom Board. Guruvayur Dham facilitates the booking only · no markup is added to the official temple rate.
+            * All pooja bookings are subject to temple availability and confirmation by the respective temple authorities. Guruvayur Dham facilitates the booking only · no markup is added to the official temple rate.
           </p>
         </div>
       </section>

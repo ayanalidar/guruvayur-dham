@@ -31,13 +31,18 @@ const schema = z.object({
 });
 type FormData = z.infer<typeof schema>;
 
-const INFO_CARDS = [
-  { icon: Phone, label: "Call Us", value: SITE.phone, href: `tel:${SITE.phoneRaw}`, sub: "Mon-Sun, 24×7" },
-  { icon: MessageCircle, label: "WhatsApp", value: SITE.phone, href: waLink("Namaskaram! I'd like to enquire about luxury rooms at Guruvayur Dham."), sub: "Fastest reply · under 5 min" },
-  { icon: Mail, label: "Email", value: SITE.email, href: `mailto:${SITE.email}`, sub: "Reply within 4 hours" },
-  { icon: MapPin, label: "Visit", value: SITE.shortAddress, href: SITE.mapLink, sub: "2 min from temple gate" },
-  { icon: Clock, label: "Check-in / out", value: `${SITE.checkIn} · ${SITE.checkOut}`, href: "#/contact", sub: "Early check-in: ₹200 extra" },
-  { icon: Car, label: "Parking", value: "Free, 25+ vehicles", href: "#/contact", sub: "Covered & CCTV-monitored" },
+const INFO_CARDS = (c: {
+  phone: string; phoneRaw: string; email: string;
+  shortAddress: string; mapLink: string; checkIn: string; checkOut: string;
+}) => [
+  { icon: Phone, label: "Call Us", value: c.phone, href: `tel:${c.phoneRaw}`, sub: "Mon-Sun, 24×7" },
+  { icon: MessageCircle, label: "WhatsApp", value: c.phone, href: waLink("Namaskaram! I'd like to enquire about luxury rooms at Guruvayur Dham."), sub: "Fastest reply · under 5 min" },
+  { icon: Mail, label: "Email", value: c.email, href: `mailto:${c.email}`, sub: "Reply within 4 hours" },
+  { icon: MapPin, label: "Visit", value: c.shortAddress, href: c.mapLink, sub: "2 min from temple gate" },
+  // AUDIT FIX (R3): "#/contact" fragment links did nothing under the
+  // History router — link to the real policies page instead.
+  { icon: Clock, label: "Check-in / out", value: `${c.checkIn} · ${c.checkOut}`, href: "/policies", sub: "Early check-in: ₹200 extra" },
+  { icon: Car, label: "Parking", value: "Free, 25+ vehicles", href: "/policies", sub: "Covered & CCTV-monitored" },
 ];
 
 export default function ContactPage() {
@@ -59,6 +64,11 @@ export default function ContactPage() {
   const mapLink = get("contact.mapLink", SITE.mapLink);
   const checkInTime = get("contact.checkIn", SITE.checkIn);
   const checkOutTime = get("contact.checkOut", SITE.checkOut);
+  // AUDIT FIX (R3): render the CMS values, not the hardcoded SITE constants.
+  const infoCards = INFO_CARDS({
+    phone, phoneRaw, email, shortAddress, mapLink,
+    checkIn: checkInTime, checkOut: checkOutTime,
+  });
 
   const titleParts = title.split(" ");
   const titleHighlight = titleParts.length > 2 ? titleParts.slice(-2).join(" ") : "";
@@ -102,7 +112,7 @@ ${data.message}`;
           >
             <div className="relative h-72 w-full sm:h-96">
               <iframe
-                src={SITE.mapEmbed}
+                src={mapEmbed}
                 width="100%"
                 height="100%"
                 style={{ border: 0, filter: "invert(0.92) hue-rotate(180deg) brightness(0.85) contrast(0.9)" }}
@@ -120,7 +130,7 @@ ${data.message}`;
       <section className="bg-ink py-6">
         <div className="container-x">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {INFO_CARDS.map((card, i) => (
+            {infoCards.map((card, i) => (
               <motion.a
                 key={i}
                 href={card.href}

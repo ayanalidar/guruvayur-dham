@@ -14,6 +14,21 @@ import { cn } from "@/lib/utils";
 
 const ROOM_TYPES = ["AC", "Deluxe", "Suite", "Family"];
 
+// AUDIT FIX (R3): gallery/amenities are stored as JSON strings (or arrays)
+// — normalize to newline-joined text for the editors.
+const toLines = (v: any): string => {
+  if (Array.isArray(v)) return v.join("\n");
+  if (typeof v === "string" && v.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(v);
+      return Array.isArray(parsed) ? parsed.join("\n") : v;
+    } catch {
+      return v;
+    }
+  }
+  return v || "";
+};
+
 export default function AdminRooms() {
   const { navigate } = useHashRoute();
   const [rooms, setRooms] = useState<any[]>([]);
@@ -40,6 +55,8 @@ export default function AdminRooms() {
         shortDesc: room.shortDesc,
         description: room.description,
         image: room.image,
+        gallery: toLines(room.gallery),
+        amenities: toLines(room.amenities),
       };
     }
     setDrafts(d);
@@ -66,6 +83,8 @@ export default function AdminRooms() {
           shortDesc: room.shortDesc,
           description: room.description,
           image: room.image,
+          gallery: toLines(room.gallery),
+          amenities: toLines(room.amenities),
         };
       }
       setDrafts(d);
@@ -90,6 +109,11 @@ export default function AdminRooms() {
       d.shortDesc !== room.shortDesc ||
       d.description !== room.description ||
       d.image !== room.image ||
+      // AUDIT FIX (R3): gallery/amenities edits were invisible to the
+      // dirty-check — the UNSAVED badge and disabled Save never reflected
+      // them.
+      d.gallery !== toLines(room.gallery) ||
+      d.amenities !== toLines(room.amenities) ||
       (d.originalPrice || "") !== (room.originalPrice ? String(room.originalPrice) : "")
     );
   };
@@ -296,14 +320,15 @@ export default function AdminRooms() {
                       {/* Gallery Images */}
                       <div className="space-y-1 mb-4">
                         <Label className="text-[10px] uppercase tracking-wider text-ivory/50">Gallery Images (one URL per line)</Label>
-                        <textarea value={(Array.isArray(room.gallery) ? room.gallery.join("\n") : room.gallery || "").toString()} onChange={(e) => setDrafts({ ...drafts, [room.id]: { ...d, gallery: e.target.value } })} rows={4} placeholder={"/rooms/room-1.jpg\n/rooms/room-2.jpg"} className="w-full rounded-lg border border-champagne/15 bg-ink px-3 py-2 text-xs text-ivory focus:border-champagne/40 focus:outline-none" />
+                        {/* AUDIT FIX (R3): the textarea was bound to the SAVED value, not the draft — typing updated invisible state and the displayed text never changed. */}
+                        <textarea value={d.gallery ?? ""} onChange={(e) => setDrafts({ ...drafts, [room.id]: { ...d, gallery: e.target.value } })} rows={4} placeholder={"/rooms/room-1.jpg\n/rooms/room-2.jpg"} className="w-full rounded-lg border border-champagne/15 bg-ink px-3 py-2 text-xs text-ivory focus:border-champagne/40 focus:outline-none" />
                         <p className="text-[10px] text-ivory/40">Each line = one image URL. Shown on room detail page thumbnail strip.</p>
                       </div>
 
                       {/* Amenities */}
                       <div className="space-y-1 mb-4">
                         <Label className="text-[10px] uppercase tracking-wider text-ivory/50">Amenities (one per line)</Label>
-                        <textarea value={(Array.isArray(room.amenities) ? room.amenities.join("\n") : room.amenities || "").toString()} onChange={(e) => setDrafts({ ...drafts, [room.id]: { ...d, amenities: e.target.value } })} rows={5} placeholder={"King-Size Bed\nFully Air-Conditioned\nFree High-Speed Wi-Fi"} className="w-full rounded-lg border border-champagne/15 bg-ink px-3 py-2 text-xs text-ivory focus:border-champagne/40 focus:outline-none" />
+                        <textarea value={d.amenities ?? ""} onChange={(e) => setDrafts({ ...drafts, [room.id]: { ...d, amenities: e.target.value } })} rows={5} placeholder={"King-Size Bed\nFully Air-Conditioned\nFree High-Speed Wi-Fi"} className="w-full rounded-lg border border-champagne/15 bg-ink px-3 py-2 text-xs text-ivory focus:border-champagne/40 focus:outline-none" />
                         <p className="text-[10px] text-ivory/40">Each line = one amenity. Shown on room cards + detail page.</p>
                       </div>
 

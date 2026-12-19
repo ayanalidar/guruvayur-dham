@@ -56,23 +56,30 @@ export default function KitchenOrderPage({ roomNumber: initialRoom }: { roomNumb
       return;
     }
     setPlacing(true);
-    const r = await fetch("/api/kitchen-orders", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        roomNumber, guestName, guestPhone,
-        items: cartItems.map((it: any) => ({ itemId: it.id, name: it.name, qty: it.qty, price: it.price })),
-        notes,
-      }),
-    });
-    const j = await r.json();
-    if (j.error) toast.error(j.error);
-    else {
-      setConfirmed(j);
-      setCart({});
-      toast.success(`Order placed! Reference: ${j.order.reference}`);
+    // AUDIT FIX: no try/finally — a network error left the button stuck on
+    // "Placing order…" forever with no retry.
+    try {
+      const r = await fetch("/api/kitchen-orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomNumber, guestName, guestPhone,
+          items: cartItems.map((it: any) => ({ itemId: it.id, name: it.name, qty: it.qty, price: it.price })),
+          notes,
+        }),
+      });
+      const j = await r.json();
+      if (j.error) toast.error(j.error);
+      else {
+        setConfirmed(j);
+        setCart({});
+        toast.success(`Order placed! Reference: ${j.order.reference}`);
+      }
+    } catch {
+      toast.error("Could not place the order — please check your connection and try again.");
+    } finally {
+      setPlacing(false);
     }
-    setPlacing(false);
   };
 
   if (confirmed) {
@@ -176,7 +183,7 @@ export default function KitchenOrderPage({ roomNumber: initialRoom }: { roomNumb
                   </div>
                   <button onClick={() => { document.getElementById("cart-details")?.scrollIntoView({ behavior: "smooth" }); }} className="text-xs text-champagne">View cart</button>
                 </div>
-                <div id="cart-details" className="mt-3 hidden space-y-1 border-t border-champagne/10 pt-3">
+                <div id="cart-details" className="mt-3 space-y-1 border-t border-champagne/10 pt-3">
                   {cartItems.map((it: any) => (
                     <div key={it.id} className="flex justify-between text-sm">
                       <span className="text-ivory/70">{it.name} × {it.qty}</span>

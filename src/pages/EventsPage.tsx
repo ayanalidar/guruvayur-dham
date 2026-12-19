@@ -40,14 +40,17 @@ export default function EventsPage() {
         name: "Shri Krishna Janmabhoomi",
         address: {
           "@type": "PostalAddress",
-          streetAddress: "temple gate, Guruvayur",
-          addressLocality: "Guruvayur",
+          streetAddress: "temple gate, Mathura",
+          addressLocality: "Mathura",
           addressRegion: "Uttar Pradesh",
           addressCountry: "IN",
         },
       },
       image: ev.image,
-      organizer: { "@type": "Organization", name: "Guruvayur Devaswom Board" },
+      // AUDIT FIX (R3): the organizer was "Guruvayur Devaswom Board" (the
+      // Kerala temple authority) and the locality said "Guruvayur" — this
+      // property is in Mathura, UP.
+      organizer: { "@type": "Organization", name: "Guruvayur Dham, Mathura" },
     })),
   };
 

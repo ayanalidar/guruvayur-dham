@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { rateLimit } from "@/lib/rate-limiter";
 import crypto from "crypto";
 
 const SocialPlatformEnum = z.enum([
@@ -26,7 +27,11 @@ const UpdateInfluencerSchema = z.object({
   id: z.string().min(1),
   data: z.object({
     status: z.enum(["PENDING", "APPROVED", "REJECTED", "SUSPENDED"]).optional(),
-    commissionRate: z.coerce.number().min(0).max(100).optional(),
+    // AUDIT FIX (R3 — 10× commission): commissionRate is stored and used as
+    // a FRACTION (default 0.10, math: amount × rate). The schema accepted
+    // 0–100, so entering "10" (meaning 10%) stored 10.0 → the UI showed
+    // "1000%" and commission credits were 10× the booking amount.
+    commissionRate: z.coerce.number().min(0).max(1).optional(),
     notes: z.string().optional(),
   }),
 });
@@ -58,7 +63,22 @@ export async function GET(req: NextRequest) {
  * body: { name, email, phone, socialPlatform, socialHandle, followerCount }
  */
 export async function POST(req: NextRequest) {
-  const parsed = CreateInfluencerSchema.safeParse(await req.json());
+  // AUDIT FIX (R3): no rate limit on this public application endpoint —
+  // unbounded spam + a manager notification row per request.
+  const rl = await rateLimit(req, { window: 3600, max: 3, key: "influencer-apply" });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many applications. Please try again later." },
+      { status: 429 }
+    );
+  }
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const parsed = CreateInfluencerSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

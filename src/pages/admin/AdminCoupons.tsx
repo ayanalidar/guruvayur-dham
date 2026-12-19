@@ -14,19 +14,49 @@ export default function AdminCoupons() {
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ code: "", description: "", type: "PERCENTAGE", value: 10, maxDiscount: "", minBooking: 1000, usageLimit: 0, validFrom: "2026-01-01", validTo: "2026-12-31" });
+  const [form, setForm] = useState(() => ({
+    code: "", description: "", type: "PERCENTAGE", value: 10, maxDiscount: "", minBooking: 1000, usageLimit: 0,
+    // AUDIT FIX (R3): hardcoded 2026 dates meant every new coupon in 2027+
+    // failed date validation with a confusing 400. Default to today → +90d.
+    validFrom: new Date().toISOString().slice(0, 10),
+    validTo: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+  }));
+  const emptyForm = () => ({
+    code: "", description: "", type: "PERCENTAGE", value: 10, maxDiscount: "", minBooking: 1000, usageLimit: 0,
+    validFrom: new Date().toISOString().slice(0, 10),
+    validTo: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+  });
 
   const load = () => { setLoading(true); fetch("/api/coupons").then(r => r.json()).then(j => { setItems(j.coupons || []); setLoading(false); }); };
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => { load(); }, []);
   /* eslint-enable react-hooks/set-state-in-effect */
 
+  // AUDIT FIX (R3): create/toggle/delete never checked the HTTP status —
+  // duplicate codes, bad percentages and inverted dates all silently
+  // no-opped with a success toast.
   const create = async () => {
     const data: any = { ...form, maxDiscount: form.maxDiscount ? parseInt(form.maxDiscount) : undefined };
-    try { await fetch("/api/coupons", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }); toast.success("Coupon created"); setShowForm(false); setForm({ code: "", description: "", type: "PERCENTAGE", value: 10, maxDiscount: "", minBooking: 1000, usageLimit: 0, validFrom: "2026-01-01", validTo: "2026-12-31" }); load(); } catch { toast.error("Failed"); }
+    try {
+      const r = await fetch("/api/coupons", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.error) { toast.error(j.error || `Create failed (${r.status})`); return; }
+      toast.success("Coupon created"); setShowForm(false); setForm(emptyForm()); load();
+    } catch { toast.error("Failed"); }
   };
-  const toggle = async (id: string, active: boolean) => { await fetch("/api/coupons", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, data: { active: !active } }) }); load(); };
-  const del = async (id: string) => { if (!confirm("Delete this coupon?")) return; await fetch("/api/coupons", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }); toast.success("Deleted"); load(); };
+  const toggle = async (id: string, active: boolean) => {
+    const r = await fetch("/api/coupons", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, data: { active: !active } }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || "Toggle failed"); return; }
+    load();
+  };
+  const del = async (id: string) => {
+    if (!confirm("Delete this coupon?")) return;
+    const r = await fetch("/api/coupons", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { toast.error(j.error || `Delete failed (${r.status})`); return; }
+    toast.success("Deleted"); load();
+  };
 
   return (
     <div className="animate-page-reveal">

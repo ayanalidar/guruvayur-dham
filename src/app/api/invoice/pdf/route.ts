@@ -1,8 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
 import { getUserFromRequest } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { buildInvoiceData } from "@/lib/invoice";
 import { generateInvoicePdf } from "@/lib/invoice-pdf";
+import { rateLimit } from "@/lib/rate-limiter";
+
+/**
+ * Signed one-time-style access token for emailed invoice links.
+ * HMAC(bookingId) under NEXTAUTH_SECRET — lets a guest open the
+ * "Download Invoice" button from their confirmation email without a
+ * login session (previously every emailed link 401'd).
+ *
+ * AUDIT FIX (R3 fail-open): returns null when NEXTAUTH_SECRET is not
+ * configured — the previous fallback to a hardcoded constant secret let
+ * anyone compute valid download tokens for arbitrary bookings.
+ */
+function invoiceAccessToken(bookingId: string): string | null {
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret) return null;
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`invoice:${bookingId}`)
+    .digest("hex")
+    .slice(0, 32);
+}
 
 /**
  * GET /api/invoice/pdf?bookingId=xxx
@@ -26,6 +48,14 @@ export async function GET(req: NextRequest) {
   const bookingId = req.nextUrl.searchParams.get("bookingId");
   const isDownload = req.nextUrl.searchParams.get("download") === "1";
   const isDemo = req.nextUrl.searchParams.get("demo") === "1";
+  const token = req.nextUrl.searchParams.get("t") || "";
+
+  // AUDIT FIX (DoS): unauthenticated CPU-heavy PDF renders with no rate
+  // limit — anyone could hammer pdfmake. (Kept generous for real guests.)
+  const rl = await rateLimit(req, { window: 60, max: 20, key: "invoice-pdf" });
+  if (!rl.ok) {
+    return NextResponse.json({ error: "Too many requests. Please wait a moment." }, { status: 429 });
+  }
 
   // Demo mode - returns a sample invoice without auth or booking ID.
   // Lets the admin verify PDF generation works end-to-end via /admin/system button.
@@ -42,11 +72,13 @@ export async function GET(req: NextRequest) {
         fromPhones: SITE.phones,
         fromEmail: SITE.email,
         fromGSTIN: SITE.gstin,
-        toName: "AMIT JAISWAL (SHRIRAM FINANCE LTD)",
-        toAddress: "PRAYAGRAJ UP",
-        toPhone: "7881105252",
+        // PRIVACY: sample data only - never real guest details (this demo
+        // endpoint is unauthenticated, so it must not leak anyone's PII).
+        toName: "SAMPLE GUEST",
+        toAddress: "SAMPLE ADDRESS, MATHURA UP",
+        toPhone: "9999999999",
         toEmail: "guest@example.com",
-        toGSTIN: "09AAACS7018R1ZR",
+        toGSTIN: "09AAAAA0000A1Z5",
         roomName: "Suite",
         arrivalDate: "21 Sept 2026",
         arrivalTime: "08:32 pm",
@@ -105,9 +137,19 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  // Authorization - staff OR booking owner
-  const session = await getUserFromRequest(req);
-  if (!session) {
+  // Authorization — staff OR booking owner OR valid signed token from the
+  // confirmation email (AUDIT FIX: the emailed "Download Invoice" button
+  // pointed here, but guests have no session → every click was a 401; the
+  // token was a TODO in the original route).
+  let session: Awaited<ReturnType<typeof getUserFromRequest>> = null;
+  try {
+    session = await getUserFromRequest(req);
+  } catch {
+    session = null;
+  }
+  const expectedToken = invoiceAccessToken(bookingId);
+  const tokenValid = !!(expectedToken && token && token === expectedToken);
+  if (!session && !tokenValid) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -119,15 +161,19 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Booking not found" }, { status: 404 });
   }
 
-  const isStaff = session.role !== "GUEST";
+  const isStaff = !!session && session.role !== "GUEST";
   if (!isStaff) {
-    // Guest - must own this booking (match by phone or email)
-    const guestPhone = session.user.phone || "";
-    const guestEmail = session.user.email || "";
-    const owns = booking.guestPhone === guestPhone
-      || (booking.guestEmail && booking.guestEmail === guestEmail);
-    if (!owns) {
-      return NextResponse.json({ error: "Forbidden - not your booking" }, { status: 403 });
+    if (!session) {
+      // Token-authenticated guest (from the email link) — allowed.
+    } else {
+      // Logged-in guest - must own this booking (match by phone or email)
+      const guestPhone = session.user.phone || "";
+      const guestEmail = session.user.email || "";
+      const owns = booking.guestPhone === guestPhone
+        || (booking.guestEmail && booking.guestEmail === guestEmail);
+      if (!owns) {
+        return NextResponse.json({ error: "Forbidden - not your booking" }, { status: 403 });
+      }
     }
   }
 

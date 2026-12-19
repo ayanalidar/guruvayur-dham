@@ -6,7 +6,6 @@ import { Calendar, X, ChevronRight } from "lucide-react";
 import { EVENTS } from "@/lib/site-data";
 import { useContent } from "@/lib/use-cms";
 import { useHashRoute } from "@/lib/router";
-import { getFeatureFlag } from "@/lib/settings";
 
 /**
  * FestivalPill — a floating, dismissible countdown pill that sticks to the
@@ -44,7 +43,14 @@ export default function FestivalPill() {
     // react-hooks/set-state-in-effect ESLint rule
     queueMicrotask(() => {
       setMounted(true);
-      getFeatureFlag("FESTIVAL_BANNER").then(setEnabled);
+      // AUDIT FIX (R3): server-only getFeatureFlag was imported into the
+      // client bundle (Prisma + node:crypto shipped to every guest, and the
+      // browser call always fell back to the default — the admin FESTIVAL_BANNER
+      // toggle never actually disabled the pill). Read the public flags instead.
+      fetch("/api/feature-flags/public", { cache: "no-store" })
+        .then(r => r.json())
+        .then(j => setEnabled(j?.flags?.FESTIVAL_BANNER !== false))
+        .catch(() => setEnabled(false));
 
       try {
         const dismissedAt = localStorage.getItem(DISMISSAL_KEY);

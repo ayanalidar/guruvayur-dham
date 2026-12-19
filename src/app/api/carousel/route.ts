@@ -8,12 +8,16 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
+// AUDIT FIX (R3): `link` and `order` are NOT CarouselSlide columns — a
+// schema-valid POST crashed Prisma with "Unknown arg" (500), and the real
+// ctaText/ctaLink fields could never be set on create. Field names now
+// match the model (mirrors the already-fixed UpdateCarouselSchema).
 const CreateCarouselSchema = z.object({
   title: z.string().min(1).max(200),
   subtitle: z.string().optional(),
   image: z.string().min(1).max(1000),
-  link: z.string().url().optional(),
-  order: z.coerce.number().int().min(0).optional(),
+  ctaText: z.string().max(100).optional(),
+  ctaLink: z.string().max(500).optional(),
   sortOrder: z.coerce.number().int().min(0).optional(),
   active: z.boolean().optional(),
 });

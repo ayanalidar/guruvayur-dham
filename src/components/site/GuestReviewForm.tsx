@@ -49,10 +49,23 @@ export default function GuestReviewForm({ defaultRoomSlug }: { defaultRoomSlug?:
 
     setLoading(true);
     try {
+      // AUDIT FIX (R3): the form always sent authorEmail:"" and roomSlug:""
+      // for the OPTIONAL fields — zod's .email()/.min(1) rejected the empty
+      // strings, so every default submission 400'd. Omit empty optionals.
+      const payload: Record<string, unknown> = {
+        authorName: form.authorName.trim(),
+        rating: form.rating,
+        text: form.text.trim(),
+      };
+      if (form.authorEmail.trim()) payload.authorEmail = form.authorEmail.trim();
+      if (form.authorPhone.trim()) payload.authorPhone = form.authorPhone.trim();
+      if (form.roomSlug.trim()) payload.roomSlug = form.roomSlug.trim();
+      if (form.stayDate) payload.stayDate = form.stayDate;
+      if (form.bookingRef.trim()) payload.bookingRef = form.bookingRef.trim();
       const r = await fetch("/api/reviews/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       });
       const j = await r.json();
       if (!r.ok || j.error) {

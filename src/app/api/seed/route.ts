@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { ROOMS, POOJAS, FAQS, TESTIMONIALS, BLOG_POSTS, GALLERY_IMAGES, SITE } from "@/lib/site-data";
 import { DEFAULT_SETTINGS, DEFAULT_FEATURE_FLAGS } from "@/lib/settings";
+import { requireStaff } from "@/lib/auth";
 import crypto from "crypto";
 
 /**
@@ -18,6 +19,34 @@ import crypto from "crypto";
  * see exactly what failed without digging through Vercel logs.
  */
 export async function POST(req: NextRequest) {
+  // AUDIT FIX (CRITICAL — unauthenticated destructive reseed): this route
+  // used to be callable by ANYONE on the internet. It deletes rooms not in
+  // the seed list, resets CMS content blocks / coupons / pricing rules, and
+  // re-creates staff users. It now requires a MANAGER session — EXCEPT on a
+  // genuinely fresh database (no staff users and no rooms), where it stays
+  // open as the bootstrap path so the very first login can be created.
+  let isFreshDatabase = false;
+  try {
+    const [staffCount, roomCount] = await Promise.all([
+      db.staffUser.count(),
+      db.room.count(),
+    ]);
+    isFreshDatabase = staffCount === 0 && roomCount === 0;
+  } catch {
+    isFreshDatabase = false;
+  }
+  if (!isFreshDatabase) {
+    const { error } = await requireStaff(req, ["MANAGER"]);
+    if (error) {
+      return NextResponse.json(
+        {
+          error: "Unauthorized. /api/seed is a bootstrap-only endpoint — it requires a MANAGER login on any database that already has data (it DELETES rooms and RESETS CMS content).",
+        },
+        { status: 401 },
+      );
+    }
+  }
+
   const results: string[] = [];
   const errors: string[] = [];
 
@@ -261,7 +290,9 @@ export async function POST(req: NextRequest) {
     message: ok ? "Seed complete!" : `Seed partially complete - ${errors.length} step(s) failed`,
     results,
     errors,
-    staffPins: pins,
+    // PINs are only meaningful on a FRESH database (upsert with update:{}
+    // never changes existing PINs — showing them on a live DB is misleading).
+    ...(isFreshDatabase ? { staffPins: pins } : {}),
     hint: ok ? "" : "If only 'Seed staff users' failed, you may have a database column mismatch - check Prisma schema vs migrations.",
   }, { status: ok ? 200 : 500 });
 }

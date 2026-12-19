@@ -33,8 +33,11 @@ const UpdateEventSchema = z.object({
   }),
 });
 
-export async function GET() {
-  const { error } = await requireStaff(new NextRequest("http://localhost"));
+// AUDIT FIX (R3): GET built its auth check from a fabricated cookie-less
+// request — it ALWAYS returned 401, so the Admin Events page could never
+// load its list. Accept the real request and pass it to requireStaff.
+export async function GET(req: NextRequest) {
+  const { error } = await requireStaff(req);
   if (error) return error;
   const events = await db.event.findMany({ orderBy: { dateISO: "asc" } });
   return NextResponse.json({ events });
@@ -66,6 +69,11 @@ export async function DELETE(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
   const { id } = await req.json();
+  // AUDIT FIX (R3): a missing/blank id made `db.event.delete({ where: { id: undefined } })`
+  // throw a raw Prisma error (500). Validate first.
+  if (!id || typeof id !== "string") {
+    return NextResponse.json({ error: "id required" }, { status: 400 });
+  }
   await db.event.delete({ where: { id } });
   return NextResponse.json({ ok: true });
 }
