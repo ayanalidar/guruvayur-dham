@@ -370,12 +370,25 @@ function PoojaSection() {
   };
   useEffect(() => { load(); }, []);
   const updateStatus = async (id: string, status: string) => {
-    await fetch("/api/pooja-bookings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, status }),
-    });
-    toast.success(`Pooja status → ${status}`);
+    // AUDIT FIX (R5): the response was never checked — a 500 still toasted
+    // success. (Pairs with the pooja-bookings PATCH now returning proper
+    // 400/404s.)
+    try {
+      const r = await fetch("/api/pooja-bookings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        toast.error(j.error || `Failed to update pooja status (${r.status})`);
+        return;
+      }
+      toast.success(`Pooja status → ${status}`);
+    } catch {
+      toast.error("Network error - pooja status not updated");
+      return;
+    }
     load();
   };
   const statusColors: any = {

@@ -83,7 +83,10 @@ export async function GET(req: NextRequest) {
       csv = "Reference,Room,Guest,Items,Total,Status,Created At\n";
       for (const o of orders) {
         const items = JSON.parse(o.items).map((i: any) => `${i.name} x${i.qty || 1}`).join("; ");
-        csv += `${o.reference},${o.roomNumber},${esc(o.guestName)},${esc(items)},${o.total},${o.status},${new Date(o.createdAt).toLocaleString("en-IN")}\n`;
+        // AUDIT FIX (R5): roomNumber is guest-controlled text from the
+        // PUBLIC kitchen-orders endpoint and was the only unescaped cell —
+        // a room "number" like =HYPERLINK(...) executed on open in Excel.
+        csv += `${o.reference},${esc(o.roomNumber)},${esc(o.guestName)},${esc(items)},${o.total},${o.status},${new Date(o.createdAt).toLocaleString("en-IN")}\n`;
       }
       break;
     }

@@ -33,7 +33,9 @@ export default function KitchenOrderPage({ roomNumber: initialRoom }: { roomNumb
   const [confirmed, setConfirmed] = useState<any>(null);
 
   useEffect(() => {
-    fetch("/api/menu", { cache: "no-store" }).then(r => r.json()).then(j => setMenu(j.items || []));
+    // AUDIT FIX (R5): no .catch — a network error left an unhandled
+    // rejection and the menu silently empty with no feedback.
+    fetch("/api/menu", { cache: "no-store" }).then(r => r.json()).then(j => setMenu(j.items || [])).catch(() => {});
   }, []);
 
   const cartItems = Object.entries(cart).map(([id, qty]) => {

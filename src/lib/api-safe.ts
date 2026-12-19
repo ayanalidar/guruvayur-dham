@@ -81,6 +81,23 @@ export function withErrorHandler(handler: Handler): Handler {
 }
 
 /**
+ * Safe JSON body parser
+ *
+ * AUDIT FIX (R5 — uniform 500-instead-of-400 class): ~30 API routes called
+ * `await req.json()` OUTSIDE any try/catch — a malformed/empty body threw
+ * before zod ever ran and produced a raw 500. This helper returns null on
+ * parse failure so `Schema.safeParse(await safeJsonBody(req))` degrades to
+ * a clean 400 "Invalid input".
+ */
+export async function safeJsonBody(req: NextRequest): Promise<any | null> {
+  try {
+    return await req.json();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Safe DB query wrapper
  *
  * Wraps a Prisma query in a try-catch that returns null on failure

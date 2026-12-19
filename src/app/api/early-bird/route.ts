@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const CreateEarlyBirdSchema = z.object({
   name: z.string().min(1).max(200),
@@ -27,7 +28,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req, ["MANAGER", "ACCOUNTANT"]);
   if (error) return error;
 
-  const parsed = CreateEarlyBirdSchema.safeParse(await req.json());
+  const parsed = CreateEarlyBirdSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

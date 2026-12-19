@@ -11,6 +11,7 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
 import { ROOMS } from "@/lib/site-data";
+import { safeJsonBody } from "@/lib/api-safe";
 
 // Current valid room slugs - any room in the DB with a slug not in this list
 // is an old room from a previous seed and should NOT be returned to the frontend.
@@ -75,7 +76,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateRoomSchema.safeParse(await req.json());
+  const parsed = UpdateRoomSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -114,7 +115,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateRoomSchema.safeParse(await req.json());
+  const parsed = CreateRoomSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

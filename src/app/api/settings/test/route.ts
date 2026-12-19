@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireStaff } from "@/lib/auth";
 import { withRetry } from "@/lib/retry";
+import { safeJsonBody } from "@/lib/api-safe";
 import {
   runAllHealthChecks,
   type HealthCheckResult,
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req, ["MANAGER"]);
   if (error) return error;
 
-  const parsed = TestServiceSchema.safeParse(await req.json());
+  const parsed = TestServiceSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

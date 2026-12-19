@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff, getUserFromRequest } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 // CRITICAL: opt out of Next.js's static route caching.
 // See /api/content/route.ts for the full rationale - without these flags,
@@ -220,7 +221,7 @@ export async function POST(req: NextRequest) {
   const { session, error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateCmsSchema.safeParse(await req.json());
+  const parsed = CreateCmsSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -280,7 +281,7 @@ export async function PATCH(req: NextRequest) {
   const { session, error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateCmsSchema.safeParse(await req.json());
+  const parsed = UpdateCmsSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

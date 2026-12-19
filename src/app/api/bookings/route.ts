@@ -510,6 +510,20 @@ export async function PATCH(req: NextRequest) {
     try {
       const updated = await db.$transaction(
         async (tx) => {
+          // AUDIT FIX (R5 — double-restore race): two concurrent restores
+          // (double-click / two tabs) both read status=CANCELLED and both
+          // re-blocked every night — one booking permanently ate 2 units.
+          // Claim the booking inside the transaction with a conditional
+          // CANCELLED→RESTORING flip: exactly ONE caller wins; the loser
+          // aborts. The final update below overwrites RESTORING with the
+          // requested status; any failure rolls the claim back too.
+          const claim = await tx.booking.updateMany({
+            where: { id, status: "CANCELLED" },
+            data: { status: "RESTORING" },
+          });
+          if (claim.count === 0) {
+            throw new Error("ALREADY_RESTORED");
+          }
           const ci = new Date(existing.checkIn);
           ci.setUTCHours(0, 0, 0, 0);
           const stayDates = Array.from({ length: existing.nights || 0 }, (_, i) => addDays(ci, i));
@@ -538,6 +552,12 @@ export async function PATCH(req: NextRequest) {
       );
       return NextResponse.json({ booking: updated });
     } catch (err: any) {
+      if (err?.message === "ALREADY_RESTORED") {
+        return NextResponse.json(
+          { error: "This booking was just restored by another request. Refresh to see the current state." },
+          { status: 409 },
+        );
+      }
       if (err?.soldOutDate) {
         return NextResponse.json({
           error: `Cannot restore booking: ${existing.room.name} is sold out on ${err.soldOutDate.toDateString()}.`,

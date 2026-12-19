@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 // CRITICAL: opt out of Next.js static caching — see /api/poojas-admin for rationale.
 export const dynamic = "force-dynamic";
@@ -46,7 +47,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
-  const parsed = CreateEventSchema.safeParse(await req.json());
+  const parsed = CreateEventSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) return NextResponse.json({ error: "Invalid input", details: parsed.error.flatten() }, { status: 400 });
   const data: any = { ...parsed.data };
   if (data.dateISO) data.dateISO = new Date(data.dateISO);
@@ -57,7 +58,7 @@ export async function POST(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
-  const parsed = UpdateEventSchema.safeParse(await req.json());
+  const parsed = UpdateEventSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) return NextResponse.json({ error: "Invalid input" }, { status: 400 });
   const { id, data } = parsed.data;
   if (data.dateISO) data.dateISO = new Date(data.dateISO) as any;
@@ -68,7 +69,9 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
-  const { id } = await req.json();
+  // AUDIT FIX (R5): malformed JSON body crashed with 500 before validation.
+  let id: string | undefined;
+  try { ({ id } = await req.json()); } catch { id = undefined; }
   // AUDIT FIX (R3): a missing/blank id made `db.event.delete({ where: { id: undefined } })`
   // throw a raw Prisma error (500). Validate first.
   if (!id || typeof id !== "string") {

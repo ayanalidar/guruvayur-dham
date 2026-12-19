@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 import { getSetting } from "@/lib/settings";
 import { processDueReminders, sendWhatsApp } from "@/lib/notify";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const ReminderTypeEnum = z.enum([
   "CHECK_IN",
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateReminderSchema.safeParse(await req.json());
+  const parsed = CreateReminderSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -81,7 +82,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = MarkReminderSentSchema.safeParse(await req.json());
+  const parsed = MarkReminderSentSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

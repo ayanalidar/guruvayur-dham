@@ -1,4 +1,5 @@
 import { db } from "@/lib/db";
+import { getSetting } from "@/lib/settings";
 
 /**
  * Dynamic Pricing Engine
@@ -300,16 +301,40 @@ export async function getCrowdForecast(date: Date): Promise<{ level: string; per
     ? Math.round((bookings / totalRooms._sum.totalUnits) * 100)
     : 0;
 
-  // Check festival dates (simplified)
-  const month = date.getMonth();
-  const dom = date.getDate();
-  let festival = "";
-  // Mathura/Braj festivals - these trigger "Very High" crowd forecast + surge pricing
-  if (month === 7 && dom === 26) festival = "Janmashtami"; // Aug 26 - Krishna's birthday
-  else if (month === 2 && dom === 14) festival = "Holi"; // Mar 14 - Lathmar Holi
-  else if (month === 10 && dom === 5) festival = "Kartik Purnima"; // Nov 5
-  else if (month === 9 && dom === 21) festival = "Diwali"; // Oct 21
-  else if (month === 8 && dom === 10) festival = "Radhashtami"; // Sep 10
+  // Check festival dates (crowd-forecast + surge trigger).
+  // AUDIT FIX (R5 — two bugs):
+  //  (a) getMonth()/getDate() are LOCAL getters — inconsistent with the
+  //      getUTCDay() fix above (an IST server shifted the festival check
+  //      −5:30h). UTC getters now, matching how stay dates are keyed.
+  //  (b) Every hardcoded festival date was wrong (they were neither 2025
+  //      nor 2026 dates). Replaced with VERIFIED 2026 dates (drikpanchang /
+  //      timeanddate) and made the map YEAR-AWARE: for years not in the
+  //      table the widget falls back to occupancy-only forecasting instead
+  //      of claiming a festival on a wrong date. Operators can override via
+  //      the CROWD_FESTIVALS setting (JSON: {"2027": {"03-22": "Holi"}}).
+  const year = date.getUTCFullYear();
+  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const dom = String(date.getUTCDate()).padStart(2, "0");
+  const key = `${mm}-${dom}`;
+  const VERIFIED_FESTIVALS: Record<number, Record<string, string>> = {
+    2026: {
+      "03-04": "Holi",            // Wed 4 Mar 2026 (drikpanchang)
+      "09-04": "Janmashtami",     // Fri 4 Sep 2026 (drikpanchang / TOI)
+      "11-08": "Diwali",          // Sun 8 Nov 2026 (timeanddate)
+    },
+  };
+  let festival = VERIFIED_FESTIVALS[year]?.[key] || "";
+  if (!festival) {
+    try {
+      const custom = await getSetting("CROWD_FESTIVALS");
+      if (custom) {
+        const parsed = JSON.parse(custom);
+        festival = parsed?.[year]?.[key] || "";
+      }
+    } catch {
+      // unparseable setting — ignore
+    }
+  }
 
   if (festival) {
     return { level: "Very High", percentage: 95, reason: `${festival} festival` };

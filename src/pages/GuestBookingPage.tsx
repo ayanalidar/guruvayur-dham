@@ -103,7 +103,17 @@ export default function GuestBookingPage() {
     fetch("/api/rooms", { cache: "no-store" })
       .then(r => r.json())
       .then(j => {
-        if (Array.isArray(j.rooms) && j.rooms.length > 0) setRooms(j.rooms);
+        if (Array.isArray(j.rooms) && j.rooms.length > 0) {
+          setRooms(j.rooms);
+          // AUDIT FIX (R5 — phantom preselect): a ?room= slug that isn't in
+          // the live room list (deactivated room, typo, stale campaign
+          // link) used to preselect a room that never renders in the grid —
+          // Continue was enabled, pricing 404'd into a ₹0 breakdown, and
+          // the guest only hit the error after filling the whole form.
+          // Drop any preselected slug that isn't bookable.
+          const liveSlugs = new Set(j.rooms.map((r: any) => r.slug));
+          setSelectedRooms(prev => prev.filter(s => liveSlugs.has(s.slug)));
+        }
       })
       .catch(() => {});
 
@@ -438,7 +448,11 @@ export default function GuestBookingPage() {
               });
               const verify = await verifyRes.json();
               if (!verify.verified) {
-                toast.error("Payment verification failed. If money was deducted it will be refunded automatically — please contact us at +91-90908 20208.");
+                // AUDIT FIX (R5): no automatic refund runs on THIS path (the
+                // auto-refund only fires when booking CREATION fails after
+                // payment — here creation was never attempted; the Razorpay
+                // webhook flags it to staff instead). Don't promise one.
+                toast.error("Payment verification failed. If money was deducted, our team will refund it — please contact us at +91-90908 20208 with your payment reference.");
                 setCreating(false);
                 return;
               }
@@ -1063,12 +1077,12 @@ export default function GuestBookingPage() {
                     {/* AUDIT FIX: "Amount Paid" used to show the FULL booking
                         value even when only a 20% advance was charged (and
                         the full amount for Pay-at-Hotel). */}
-                    <p className="flex justify-between"><span>Amount Paid</span><span className="text-gold-foil">{paymentMethod === "COD" ? "Pay at hotel" : `₹${bookings.reduce((sum, b) => sum + (b.payment?.advanceAmount ?? (b.payment?.status === "CAPTURED" ? (b.pricing?.finalAmount || 0) : 0)), 0).toLocaleString("en-IN")}`}</span></p>
+                    <p className="flex justify-between"><span>Amount Paid</span><span className="text-gold-foil">{paymentMethod === "COD" ? "Pay at hotel" : `₹${bookings.reduce((sum, b) => sum + (b.payment?.advanceAmount ?? ((b.payment?.status === "CAPTURED" || b.payment?.status === "DEMO") ? (b.pricing?.finalAmount || 0) : 0)), 0).toLocaleString("en-IN")}`}</span></p>
                     <p className="flex justify-between"><span>Payment</span><span className="text-green-300">{paymentMethod} ✓</span></p>
                   </div>
                   {bookings[0]?.syncResults && (
                     <div className="mt-3 rounded-lg bg-green-500/10 p-2 text-xs text-green-300">
-                      ✓ Synced to all {bookings[0].syncResults.channelsSynced} channel partners (Booking.com, MakeMyTrip, Goibibo, Agoda)
+                      ✓ Availability synced across {bookings[0].syncResults.channelsSynced} connected channel partner{bookings[0].syncResults.channelsSynced === 1 ? "" : "s"}
                     </div>
                   )}
                   {bookings[0]?.reminders?.darshan && (

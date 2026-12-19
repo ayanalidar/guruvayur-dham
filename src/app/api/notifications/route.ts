@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 import { dispatchNotification } from "@/lib/notify";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const NotificationTypeEnum = z.enum(["SMS", "EMAIL", "WHATSAPP", "PUSH"]);
 
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateNotificationSchema.safeParse(await req.json());
+  const parsed = CreateNotificationSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -77,7 +78,7 @@ export async function PUT(req: NextRequest) {
   const { error } = await requireStaff(req, ["MANAGER"]);
   if (error) return error;
 
-  const parsed = BulkNotificationSchema.safeParse(await req.json());
+  const parsed = BulkNotificationSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

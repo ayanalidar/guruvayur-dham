@@ -20,6 +20,15 @@ const NotifyWaitingListSchema = z.object({
   checkOut: z.string().min(1),
 });
 
+/** Safely parse the request body as JSON (a non-JSON body must 400, not 500). */
+async function safeJsonBody(req: NextRequest): Promise<any | null> {
+  try {
+    return await req.json();
+  } catch {
+    return null;
+  }
+}
+
 // GET /api/waiting-list · list all waitlist entries
 export async function GET(req: NextRequest) {
   const { error } = await requireStaff(req);
@@ -61,11 +70,22 @@ export async function POST(req: NextRequest) {
     );
   }
   const { roomSlug, checkIn, checkOut, guestName, guestPhone, guestEmail, guests } = parsed.data;
+  // AUDIT FIX (R5): "whenever" or any non-date string sailed past
+  // z.string().min(1) and Invalid Dates crashed Prisma with a 500 on this
+  // PUBLIC endpoint. Validate parseability and ordering first.
+  const ci = new Date(checkIn);
+  const co = new Date(checkOut);
+  if (isNaN(ci.getTime()) || isNaN(co.getTime())) {
+    return NextResponse.json({ error: "Invalid check-in/check-out date" }, { status: 400 });
+  }
+  if (co <= ci) {
+    return NextResponse.json({ error: "Check-out must be after check-in" }, { status: 400 });
+  }
   const entry = await db.waitingList.create({
     data: {
       roomSlug,
-      checkIn: new Date(checkIn),
-      checkOut: new Date(checkOut),
+      checkIn: ci,
+      checkOut: co,
       guestName, guestPhone, guestEmail: guestEmail || null,
       guests: guests || 2,
     },
@@ -89,7 +109,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = NotifyWaitingListSchema.safeParse(await req.json());
+  const parsed = NotifyWaitingListSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -97,13 +117,20 @@ export async function PATCH(req: NextRequest) {
     );
   }
   const { roomSlug, checkIn, checkOut } = parsed.data;
-  // Find the next person in line for this room/date range
+  // Find the next person in line for this room/date range.
+  // AUDIT FIX (R5): the old lte/gte overlap matched entries that merely
+  // TOUCH the freed range (entry.checkIn === freed.checkOut with no shared
+  // night) — over-notifying guests about dates that don't fit them. A
+  // freed night [checkIn, checkOut) overlaps an entry's stay
+  // [entry.checkIn, entry.checkOut) iff entry.checkIn < checkOut AND
+  // entry.checkOut > checkIn (strict inequality — hotel nights are
+  // half-open intervals).
   const next = await db.waitingList.findFirst({
     where: {
       roomSlug,
       status: "WAITING",
-      checkIn: { lte: new Date(checkOut) },
-      checkOut: { gte: new Date(checkIn) },
+      checkIn: { lt: new Date(checkOut) },
+      checkOut: { gt: new Date(checkIn) },
     },
     orderBy: { createdAt: "asc" },
   });

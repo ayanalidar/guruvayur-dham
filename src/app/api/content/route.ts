@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff, getUserFromRequest } from "@/lib/auth";
 import { withErrorHandler } from "@/lib/api-safe";
+import { safeJsonBody } from "@/lib/api-safe";
 
 // CRITICAL: opt out of Next.js's static route caching.
 // In Next.js 15 App Router, GET route handlers can be statically cached
@@ -67,7 +68,7 @@ export async function PATCH(req: NextRequest) {
   const { session, error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = BulkContentUpdateSchema.safeParse(await req.json());
+  const parsed = BulkContentUpdateSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

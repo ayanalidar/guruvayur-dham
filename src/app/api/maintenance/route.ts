@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const MaintenanceStatusEnum = z.enum([
   "SCHEDULED",
@@ -38,7 +39,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req, ["MANAGER"]);
   if (error) return error;
 
-  const parsed = CreateMaintenanceSchema.safeParse(await req.json());
+  const parsed = CreateMaintenanceSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -154,7 +155,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateMaintenanceSchema.safeParse(await req.json());
+  const parsed = UpdateMaintenanceSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -182,8 +183,18 @@ export async function PATCH(req: NextRequest) {
         const d = new Date(start.getTime() + i * 24 * 60 * 60 * 1000);
         if (existingBlock.roomNumber) {
           // Return the one physical unit that was taken out.
+          // AUDIT FIX (R5 — release asymmetry): the TAKE only decrements
+          // when available > 0 (sold-out days are skipped silently), but the
+          // release incremented whenever available < totalUnits — on a day
+          // where the take was skipped (unit already sold), completing the
+          // block invented a PHANTOM sellable unit (4 physical rooms, 4
+          // sold, 1 maintained → 5 sellable). The maintenanceNote is only
+          // set on rows this block actually decremented, so restoring only
+          // rows that carry a note makes release exactly symmetric with
+          // take. (Worst case with two overlapping blocks: a unit stays
+          // blocked one extra release — the SAFE direction.)
           await db.availability.updateMany({
-            where: { roomId: room.id, date: d, available: { lt: totalUnits } },
+            where: { roomId: room.id, date: d, available: { lt: totalUnits }, maintenanceNote: { not: null } },
             data: { available: { increment: 1 }, maintenanceNote: null },
           }).catch(() => {});
         } else {

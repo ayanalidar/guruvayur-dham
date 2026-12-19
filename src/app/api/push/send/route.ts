@@ -5,6 +5,7 @@ import { requireStaff } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limiter";
 import webpush from "web-push";
 import { getSetting } from "@/lib/settings";
+import { safeJsonBody } from "@/lib/api-safe";
 
 /**
  * POST /api/push/send
@@ -49,7 +50,7 @@ export async function POST(req: NextRequest) {
   const rl = await rateLimit(req, { window: 60, max: 10, key: "push:send" });
   if (!rl.ok) return NextResponse.json({ error: "Too many push broadcasts." }, { status: 429 });
 
-  const parsed = SendPushSchema.safeParse(await req.json());
+  const parsed = SendPushSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid input", details: parsed.error.flatten() }, { status: 400 });
   }

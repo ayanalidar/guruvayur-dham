@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 /**
  * POST /api/content/versions/rollback
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest) {
     return error || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const parsed = RollbackSchema.safeParse(await req.json());
+  const parsed = RollbackSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

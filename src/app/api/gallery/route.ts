@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 // SECURITY (Phase2-MassAssignment): removed `.passthrough()` - default Zod
 // behavior strips unknown fields, which is what we want (no mass-assignment
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateGalleryImageSchema.safeParse(await req.json());
+  const parsed = CreateGalleryImageSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -64,7 +65,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateGalleryImageSchema.safeParse(await req.json());
+  const parsed = UpdateGalleryImageSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

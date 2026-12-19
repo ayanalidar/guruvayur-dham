@@ -10,7 +10,13 @@ const CreateWalkinSchema = z.object({
   roomSlug: z.string().min(1).max(200),
   guestName: z.string().min(1).max(200),
   guestPhone: z.string().min(1).max(30),
-  guestEmail: z.string().email().optional(),
+  // AUDIT FIX (R5): the admin WalkInDialog has no email input and always
+  // sends guestEmail:"" — z.string().email() rejects the empty string, so
+  // EVERY walk-in creation from the UI 400'd. Treat "" as "no email".
+  guestEmail: z
+    .union([z.literal(""), z.string().email()])
+    .optional()
+    .transform((v) => (v ? v : undefined)),
   checkIn: z.string().min(1),
   checkOut: z.string().min(1),
   guests: z.coerce.number().int().min(1).max(20).optional(),

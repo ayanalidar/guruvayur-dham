@@ -214,7 +214,12 @@ export async function POST(req: NextRequest) {
                 data: {
                   reference: ref,
                   roomId: room.id,
-                  guestName: event.summary?.replace(/^.*?-\s*/, "").trim() || "OTA Guest",
+                  // AUDIT FIX (R5): the old regex stripped everything up to
+                  // the FIRST dash and kept the RIGHT side — "Mr Sharma - King
+                  // Deluxe" became guestName "King Deluxe" (room type stored
+                  // as the guest). Keep the LEFT side (the guest name);
+                  // summaries without a dash stay whole.
+                  guestName: event.summary?.split(" - ")[0].trim() || event.summary?.trim() || "OTA Guest",
                   guestPhone: "pending",
                   guestEmail: null,
                   checkIn: checkInDate,

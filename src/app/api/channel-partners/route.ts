@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const UpdateChannelPartnerSchema = z.object({
   code: z.string().min(1).max(50),
@@ -70,7 +71,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req, ["MANAGER", "ACCOUNTANT"]);
   if (error) return error;
 
-  const parsed = UpdateChannelPartnerSchema.safeParse(await req.json());
+  const parsed = UpdateChannelPartnerSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

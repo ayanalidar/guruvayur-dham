@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 import { getFeatureFlag, setFeatureFlag } from "@/lib/settings";
+import { safeJsonBody } from "@/lib/api-safe";
 
 /**
  * Maintenance Mode API
@@ -55,7 +56,7 @@ export async function POST(req: NextRequest) {
     return error || NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const parsed = ToggleMaintenanceSchema.safeParse(await req.json());
+  const parsed = ToggleMaintenanceSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

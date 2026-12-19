@@ -40,6 +40,11 @@ export default function DashboardPage() {
         const j3 = await r3.json();
         if (j3.customer) setCustomer(j3.customer);
         setLoading(false);
+      })
+      // AUDIT FIX (R5): a network error on ANY of the chained fetches left
+      // `loading` true forever — the guest stared at an infinite spinner.
+      .catch(() => {
+        setLoading(false);
       });
     return () => { active = false; };
   }, [navigate]);
@@ -88,7 +93,14 @@ export default function DashboardPage() {
                 <div className="mt-4 space-y-2 text-sm">
                   {user.email && <p className="flex items-center gap-2 text-ivory/70"><Mail className="h-4 w-4 text-champagne" /> {user.email}</p>}
                   {user.phone && <p className="flex items-center gap-2 text-ivory/70"><Phone className="h-4 w-4 text-champagne" /> {user.phone}</p>}
-                  <p className="flex items-center gap-2 text-ivory/70"><Clock className="h-4 w-4 text-champagne" /> Joined {new Date(user.createdAt || Date.now()).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}</p>
+                  {/* AUDIT FIX (R5): session's user object has no createdAt —
+                      `user.createdAt || Date.now()` always fell back to NOW,
+                      showing a fabricated "Joined <current month>". The
+                      customer record (fetched below) carries the real
+                      createdAt; show the line only when we actually know. */}
+                  {customer?.createdAt && (
+                    <p className="flex items-center gap-2 text-ivory/70"><Clock className="h-4 w-4 text-champagne" /> Joined {new Date(customer.createdAt).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}</p>
+                  )}
                 </div>
 
                 {/* Loyalty points */}

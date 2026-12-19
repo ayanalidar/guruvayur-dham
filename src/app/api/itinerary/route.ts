@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff, generateRef } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const ItineraryItemSchema = z.object({
   day: z.coerce.number().int().min(1).optional(),
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateItinerarySchema.safeParse(await req.json());
+  const parsed = CreateItinerarySchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

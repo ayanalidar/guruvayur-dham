@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limiter";
 import crypto from "crypto";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const SocialPlatformEnum = z.enum([
   "INSTAGRAM",
@@ -152,7 +153,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateInfluencerSchema.safeParse(await req.json());
+  const parsed = UpdateInfluencerSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

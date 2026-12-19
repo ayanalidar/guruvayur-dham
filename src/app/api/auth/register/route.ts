@@ -38,7 +38,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { name, email, password, phone } = await req.json();
+  // AUDIT FIX (R5): malformed JSON body crashed with 500 before validation.
+  let name: string | undefined, email: string | undefined, password: string | undefined, phone: string | undefined;
+  try { ({ name, email, password, phone } = await req.json()); } catch { /* validated below */ }
 
   if (!name || !email || !password) {
     return NextResponse.json({ error: "Name, email, and password required" }, { status: 400 });

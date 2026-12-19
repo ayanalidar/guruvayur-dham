@@ -177,7 +177,10 @@ export default function LoginPage() {
       if (j.error) toast.error(j.error);
       else {
         setOtpSent(true);
-        toast.success(`OTP sent to ${otpPhone}`);
+        toast.success(j.message || `OTP sent to ${otpPhone}`);
+        // Dev/demo: the API returns the OTP inline (never in production) —
+        // surface it so the flow is testable without WhatsApp configured.
+        if (j.otp) toast.info(`Dev OTP: ${j.otp}`, { duration: 15000 });
       }
     } catch { toast.error("Failed to send OTP"); }
     setLoading(false);
@@ -414,7 +417,7 @@ export default function LoginPage() {
                       <Field icon={Phone} label="Phone (optional)">
                         <input value={guestPhone} onChange={(e) => setGuestPhone(e.target.value)} placeholder="+91 98765 43210" className="input-luxe" />
                       </Field>
-                      <Field icon={Lock} label="Password (min 6 chars)">
+                      <Field icon={Lock} label="Password (min 8 chars, letters + numbers)">
                         <div className="relative">
                           <input type={showPassword ? "text" : "password"} value={guestPassword} onChange={(e) => setGuestPassword(e.target.value)} placeholder="••••••••" className="input-luxe pr-10" />
                           <button onClick={() => setShowPassword(!showPassword)} className="absolute right-3 top-1/2 -translate-y-1/2 text-ivory/40">
@@ -445,10 +448,10 @@ export default function LoginPage() {
                           <div className="rounded-lg border border-champagne/15 bg-ink/50 p-3 text-sm text-ivory/70">
                             OTP sent to <strong className="text-champagne">{otpPhone}</strong>
                           </div>
-                          <Field icon={KeyRound} label="Enter 4-digit OTP">
-                            <input value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 4))} maxLength={4} placeholder="1234" className="input-luxe text-center text-2xl tracking-[0.5em]" />
+                          <Field icon={KeyRound} label="Enter 6-digit OTP">
+                            <input value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} maxLength={6} placeholder="123456" className="input-luxe text-center text-2xl tracking-[0.5em]" />
                           </Field>
-                          <button onClick={verifyOtp} disabled={loading || otp.length !== 4} className="btn-luxe w-full">
+                          <button onClick={verifyOtp} disabled={loading || otp.length !== 6} className="btn-luxe w-full">
                             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <>{t("login.verifySignIn")} <Check className="h-4 w-4" /></>}
                           </button>
                           <button onClick={() => { setOtpSent(false); setOtp(""); }} className="w-full text-center text-xs text-ivory/50 hover:text-champagne">

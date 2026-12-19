@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 import { getSetting } from "@/lib/settings";
 import { processCancellation } from "@/lib/cancellation";
+import { safeJsonBody } from "@/lib/api-safe";
 
 // Default room config (used if CMS doesn't have one)
 // AUDIT FIX (R3 inventory mismatch): this grid had 5× super-deluxe and
@@ -39,7 +40,15 @@ export async function GET(req: NextRequest) {
   if (error) return error;
 
   const startDateStr = req.nextUrl.searchParams.get("startDate") || new Date().toISOString().slice(0, 10);
-  const days = Math.min(parseInt(req.nextUrl.searchParams.get("days") || "7"), 31);
+  // AUDIT FIX (R5): ?days=abc produced NaN (Math.min(NaN,31)) and
+  // ?startDate=abc produced Invalid Dates — both crashed the Prisma query
+  // with a 500. Validate both and 400 on garbage.
+  const parsedDays = parseInt(req.nextUrl.searchParams.get("days") || "7");
+  const days = Math.min(Number.isNaN(parsedDays) ? 7 : Math.max(1, parsedDays), 31);
+  const startDate = new Date(startDateStr);
+  if (isNaN(startDate.getTime())) {
+    return NextResponse.json({ error: "Invalid startDate - use YYYY-MM-DD" }, { status: 400 });
+  }
 
   // Read room config from CMS (editable); fallback to defaults
   let ROOMS = DEFAULT_ROOMS;
@@ -55,7 +64,7 @@ export async function GET(req: NextRequest) {
   // old setHours(0,0,0,0) (server-LOCAL midnight) shifted every grid bound
   // by −5:30h when the server runs TZ=Asia/Kolkata, making column labels
   // and overlap windows off by one day. All bounds are UTC midnights now.
-  const startDate = new Date(startDateStr); startDate.setUTCHours(0, 0, 0, 0);
+  startDate.setUTCHours(0, 0, 0, 0);
   const endDate = new Date(startDate); endDate.setUTCDate(endDate.getUTCDate() + days);
 
   try {
@@ -164,7 +173,7 @@ export async function PATCH(req: NextRequest) {
   const { session, error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateSchema.safeParse(await req.json());
+  const parsed = UpdateSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid input", details: parsed.error.flatten() }, { status: 400 });
   }
@@ -199,8 +208,20 @@ export async function PATCH(req: NextRequest) {
     // ── CANCELLED → active: re-block availability first ────────────────
     if (oldStatus === "CANCELLED" && status && status !== "CANCELLED") {
       try {
-        await db.$transaction(
+        // AUDIT FIX (R5 — double-restore race): like the bookings-panel
+        // PATCH, two concurrent restores both re-blocked every night and
+        // one booking permanently ate 2 units. The whole restore (atomic
+        // CANCELLED→RESTORING claim + inventory re-block + booking update)
+        // is now ONE transaction.
+        const updated = await db.$transaction(
           async (tx) => {
+            const claim = await tx.booking.updateMany({
+              where: { id: bookingId, status: "CANCELLED" },
+              data: { status: "RESTORING" },
+            });
+            if (claim.count === 0) {
+              throw new Error("ALREADY_RESTORED");
+            }
             const ci = new Date(existing.checkIn);
             ci.setUTCHours(0, 0, 0, 0);
             const stayDates = Array.from(
@@ -226,10 +247,29 @@ export async function PATCH(req: NextRequest) {
                 throw err;
               }
             }
+            const data: any = {};
+            if (roomNumber !== undefined) data.roomNumber = roomNumber || null;
+            if (guestName !== undefined) data.guestName = guestName;
+            data.status = status;
+            return await tx.booking.update({
+              where: { id: bookingId },
+              data,
+              select: {
+                id: true, reference: true, guestName: true, roomNumber: true,
+                checkIn: true, checkOut: true, status: true, source: true,
+              },
+            });
           },
           { timeout: 20000 },
         );
+        return NextResponse.json({ ok: true, booking: updated });
       } catch (err: any) {
+        if (err?.message === "ALREADY_RESTORED") {
+          return NextResponse.json(
+            { error: "This booking was just restored by another request. Refresh to see the current state." },
+            { status: 409 },
+          );
+        }
         if (err?.soldOutDate) {
           return NextResponse.json(
             {
@@ -320,7 +360,7 @@ export async function PUT(req: NextRequest) {
   const { error } = await requireStaff(req, ["MANAGER"]);
   if (error) return error;
 
-  const parsed = RoomConfigSchema.safeParse(await req.json());
+  const parsed = RoomConfigSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid room config", details: parsed.error.flatten() }, { status: 400 });
   }

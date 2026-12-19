@@ -32,7 +32,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { email } = await req.json();
+  // AUDIT FIX (R5): malformed JSON body crashed with 500 before validation.
+  let email: string | undefined;
+  try { ({ email } = await req.json()); } catch { email = undefined; }
   if (!email || typeof email !== "string") {
     return NextResponse.json({ error: "Email required" }, { status: 400 });
   }

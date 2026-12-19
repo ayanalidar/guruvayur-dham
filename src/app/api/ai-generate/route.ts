@@ -3,6 +3,7 @@ import { z } from "zod";
 import { generateContent } from "@/lib/ai/provider";
 import { requireStaff } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limiter";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const GenerateSchema = z.object({
   // AUDIT FIX (R3): the enum didn't match the systemPrompts keys —
@@ -38,7 +39,7 @@ export async function POST(req: NextRequest) {
   const rl = await rateLimit(req, { window: 60, max: 10, key: "ai-generate" });
   if (!rl.ok) return NextResponse.json({ error: "Rate limit exceeded. Please wait before generating more content." }, { status: 429 });
 
-  const parsed = GenerateSchema.safeParse(await req.json());
+  const parsed = GenerateSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid input", details: parsed.error.flatten() }, { status: 400 });
   }

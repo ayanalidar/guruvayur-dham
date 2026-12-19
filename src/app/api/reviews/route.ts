@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 // CRITICAL: opt out of Next.js static caching — see /api/poojas-admin for rationale.
 export const dynamic = "force-dynamic";
@@ -101,7 +102,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateReviewSchema.safeParse(await req.json());
+  const parsed = CreateReviewSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -144,7 +145,7 @@ export async function PATCH(req: NextRequest) {
   const { session, error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateReviewSchema.safeParse(await req.json());
+  const parsed = UpdateReviewSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 import { URL } from "url";
+import { safeJsonBody } from "@/lib/api-safe";
 
 /**
  * SSRF guard - validates an API endpoint URL before the server fetches it.
@@ -156,7 +157,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateChannelConfigSchema.safeParse(await req.json());
+  const parsed = CreateChannelConfigSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -208,7 +209,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateChannelConfigSchema.safeParse(await req.json());
+  const parsed = UpdateChannelConfigSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -294,7 +295,7 @@ export async function PUT(req: NextRequest) {
   const { error } = await requireStaff(req, ["MANAGER"]);
   if (error) return error;
 
-  const parsed = TestConnectionSchema.safeParse(await req.json());
+  const parsed = TestConnectionSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

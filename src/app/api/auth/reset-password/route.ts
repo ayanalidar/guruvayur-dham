@@ -8,7 +8,9 @@ import { hashPassword, createSession, setSessionCookie, detectHttps } from "@/li
  * Validates the reset token and sets a new password.
  */
 export async function POST(req: NextRequest) {
-  const { token, newPassword } = await req.json();
+  // AUDIT FIX (R5): malformed JSON body crashed with 500 before validation.
+  let token: string | undefined, newPassword: string | undefined;
+  try { ({ token, newPassword } = await req.json()); } catch { /* validated below */ }
 
   if (!token || !newPassword) {
     return NextResponse.json({ error: "Token and new password required" }, { status: 400 });

@@ -107,7 +107,11 @@ export default function Home() {
     if (path === "/rooms") return <RoomsPage />;
     if (path.startsWith("/rooms/")) {
       const slug = path.replace("/rooms/", "");
-      return <RoomDetailPage slug={slug} />;
+      // AUDIT FIX (R5): no key → navigating between rooms kept the component
+      // (and activeImg state) mounted — after selecting thumbnail #4 on a
+      // 5-photo room, a related room with 3 photos rendered a broken hero
+      // <img> (gallery[4] undefined). key={slug} remounts per room.
+      return <RoomDetailPage key={slug} slug={slug} />;
     }
     if (path === "/pooja") return <PoojaPage />;
     if (path === "/about") return <AboutPage />;

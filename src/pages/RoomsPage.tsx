@@ -86,7 +86,10 @@ export default function RoomsPage() {
           map[a.roomSlug] = a.days?.[0]?.available ?? 0;
         }
         setLiveAvail(map);
-      });
+      })
+      // AUDIT FIX (R5): no .catch — a network error left an unhandled
+      // rejection (rooms showed no availability info at all).
+      .catch(() => {});
     return () => { active = false; };
   }, []);
 

@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { validateCoupon } from "@/lib/pricing";
 import { requireStaff } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limiter";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const CouponTypeEnum = z.enum(["PERCENTAGE", "FLAT"]);
 
@@ -83,7 +84,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreateCouponSchema.safeParse(await req.json());
+  const parsed = CreateCouponSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -94,7 +95,20 @@ export async function POST(req: NextRequest) {
   if (valueError) {
     return NextResponse.json({ error: valueError }, { status: 400 });
   }
-  const coupon = await db.coupon.create({ data: parsed.data as any });
+  // AUDIT FIX (R5): creating a duplicate code threw Prisma P2002 → raw 500
+  // (with an "Invalid input" toast lying about success in AdminCoupons).
+  let coupon;
+  try {
+    coupon = await db.coupon.create({ data: parsed.data as any });
+  } catch (e: any) {
+    if (e?.code === "P2002") {
+      return NextResponse.json(
+        { error: `Coupon code "${parsed.data.code}" already exists` },
+        { status: 409 }
+      );
+    }
+    throw e;
+  }
   return NextResponse.json({ coupon });
 }
 
@@ -103,7 +117,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdateCouponSchema.safeParse(await req.json());
+  const parsed = UpdateCouponSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -160,7 +174,7 @@ export async function PUT(req: NextRequest) {
     );
   }
 
-  const parsed = ValidateCouponSchema.safeParse(await req.json());
+  const parsed = ValidateCouponSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { valid: false, message: "Invalid input", discount: 0, error: "Invalid input" },

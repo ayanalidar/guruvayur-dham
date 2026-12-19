@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { rateLimit } from "@/lib/rate-limiter";
+import { safeJsonBody } from "@/lib/api-safe";
 
 /**
  * POST /api/reviews/submit
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const parsed = SubmitReviewSchema.safeParse(await req.json());
+  const parsed = SubmitReviewSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

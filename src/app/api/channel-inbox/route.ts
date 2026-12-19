@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { generateRef, getUserFromRequest } from "@/lib/auth";
+import { broadcastToChannels } from "@/lib/channel-sync";
 
 /**
  * POST /api/channel-inbox
@@ -105,7 +106,16 @@ export async function POST(req: NextRequest) {
   const guestsNum = Math.max(1, Math.min(20, parseInt(String(guests)) || 2));
 
   const ref = generateRef("GD");
-  const finalAmount = amount || Math.round(room.price * (channelCode === "BOOKING_COM" ? 1.18 : channelCode === "MAKEMYTRIP" ? 1.15 : 1.12) * nights);
+  // AUDIT FIX (R5 — unvalidated amount): a negative/fractional client
+  // `amount` was persisted raw. Validate when supplied; the channel-markup
+  // fallback stays server-computed.
+  if (amount !== undefined && amount !== null && (!Number.isFinite(Number(amount)) || Number(amount) < 0)) {
+    return NextResponse.json(
+      { error: "Invalid amount - must be a non-negative number" },
+      { status: 400 }
+    );
+  }
+  const finalAmount = Math.round(Number(amount) || Math.round(room.price * (channelCode === "BOOKING_COM" ? 1.18 : channelCode === "MAKEMYTRIP" ? 1.15 : 1.12) * nights));
 
   // AUDIT FIX (R3 — inventory integrity, two bugs):
   //  (a) A MISSING availability row was treated as SOLD OUT (inverted
@@ -185,42 +195,30 @@ export async function POST(req: NextRequest) {
   });
 
   // ===== BROADCAST BLOCK TO ALL OTHER CHANNELS =====
-  const otherChannels = await db.channelPartner.findMany({
-    where: { connected: true, code: { not: channelCode } },
-  });
-
-  for (const ch of otherChannels) {
-    await new Promise((r) => setTimeout(r, 100 + Math.random() * 200));
-    const success = Math.random() > 0.05;
-
-    await db.syncLog.create({
-      data: {
-        bookingId: booking.id,
-        channel: ch.code,
-        action: "BLOCK",
-        status: success ? "SUCCESS" : "FAILED",
-        message: success
-          ? `Inventory blocked on ${ch.name} (sync from ${channel.name} booking ${channelBookingId})`
-          : `Failed to sync to ${ch.name}`,
-        payload: JSON.stringify({
-          sourceChannel: channelCode,
-          sourceBookingId: channelBookingId,
-          reference: ref,
-          roomSlug: room.slug,
-          checkIn: ci,
-          checkOut: co,
-        }),
-      },
-    });
-  }
+  // AUDIT FIX (R5 — fabricated sync results): this loop rolled a dice and
+  // wrote fake SUCCESS/FAILED SyncLogs — 5% of REAL imports showed a
+  // fabricated "Failed to sync to Booking.com" alarm in the admin sync
+  // dashboard. It now uses the shared broadcastToChannels() helper, which
+  // logs honestly (including [SIMULATED] markers when no real channel API
+  // is configured).
+  const syncResults = await broadcastToChannels({
+    bookingId: booking.id,
+    bookingRef: ref,
+    roomSlug: room.slug,
+    roomId: room.id,
+    checkIn: ci,
+    checkOut: co,
+    sourceChannel: channelCode,
+    action: "BLOCK",
+  }).catch(() => [] as any[]);
 
   return NextResponse.json({
     booking: { ...booking, reference: ref },
     syncResults: {
       inboundFrom: channelCode,
-      broadcastTo: otherChannels.map((c) => c.code),
-      totalBroadcast: otherChannels.length,
+      broadcastTo: syncResults.map((r: any) => r.channel),
+      totalBroadcast: syncResults.length,
     },
-    message: `Booking from ${channel.name} imported. Room blocked on all ${otherChannels.length} other channels.`,
+    message: `Booking from ${channel.name} imported and inventory blocked.`,
   });
 }

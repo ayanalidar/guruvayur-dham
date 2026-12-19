@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireStaff } from "@/lib/auth";
 import { sendEmailViaHostinger, isHostingerMailConfigured } from "@/lib/email";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const TestEmailSchema = z.object({
   to: z.string().email(),
@@ -25,7 +26,7 @@ export async function POST(req: NextRequest) {
   if (error) return error;
 
   try {
-    const parsed = TestEmailSchema.safeParse(await req.json());
+    const parsed = TestEmailSchema.safeParse(await safeJsonBody(req));
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Invalid email", details: parsed.error.flatten() },

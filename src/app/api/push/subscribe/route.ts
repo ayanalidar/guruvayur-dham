@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { rateLimit } from "@/lib/rate-limiter";
 import { getUserFromRequest, requireUser } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 /**
  * POST /api/push/subscribe
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
   const rl = await rateLimit(req, { window: 60, max: 10, key: "push:subscribe" });
   if (!rl.ok) return NextResponse.json({ error: "Too many requests." }, { status: 429 });
 
-  const parsed = SubscribeSchema.safeParse(await req.json());
+  const parsed = SubscribeSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid input", details: parsed.error.flatten() }, { status: 400 });
   }

@@ -157,7 +157,9 @@ export async function POST(req: NextRequest) {
   const rl = await rateLimit(req, { window: 3600, max: 3, key: "google-import" });
   if (!rl.ok) return NextResponse.json({ error: "Rate limit exceeded. Google import is limited to 3 calls per hour." }, { status: 429 });
 
-  const { placeId, shareUrl } = await req.json();
+  // AUDIT FIX (R5): malformed JSON body crashed with 500 before validation.
+  let placeId: string | undefined, shareUrl: string | undefined;
+  try { ({ placeId, shareUrl } = await req.json()); } catch { /* validated below */ }
 
   const googleApiKey = await getSetting("GOOGLE_PLACES_API_KEY");
 

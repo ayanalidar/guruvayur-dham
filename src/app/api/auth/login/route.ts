@@ -26,7 +26,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const body = await req.json();
+  // AUDIT FIX (R5): malformed JSON body crashed with 500 before validation.
+  let body: any = null;
+  try { body = await req.json(); } catch { body = null; }
+  if (!body) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   const { type } = body;
 
   // ===== 1. STAFF PIN LOGIN (legacy - 4-digit PIN) =====

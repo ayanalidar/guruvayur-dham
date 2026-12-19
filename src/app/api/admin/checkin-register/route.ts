@@ -59,12 +59,22 @@ export async function GET(req: NextRequest) {
   // CSV export
   if (req.nextUrl.searchParams.get("export") === "csv") {
     const headers = ["Ref", "Guest Name", "Phone", "Room", "Room No", "Check-in", "Check-out", "Nights", "Guests", "ID Type", "ID Number", "Nationality", "Arrival From", "Departure To", "Vehicle No", "Companions", "Status"];
+    // AUDIT FIX (R5 — CSV formula injection): this CSV is handed to police /
+    // FRRO. Quote-doubling does NOT stop Excel from executing a cell that
+    // starts with =, +, -, @ or a tab — a guest-controlled field (name,
+    // vehicle number, arrival-from) could execute a formula on an official
+    // machine. Prefix dangerous cells with a single quote (text marker).
+    const csvSafe = (v: unknown) => {
+      let s = String(v ?? "");
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return s;
+    };
     const rows = records.map(r => [
       r.reference, r.guestName, r.guestPhone, r.roomName, r.roomNumber,
       r.checkIn, r.checkOut, r.nights, r.guests,
       r.idType, r.idNumber, r.nationality, r.arrivalFrom, r.departureTo,
       r.vehicleNumber, r.companions, r.status,
-    ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","));
+    ].map(v => `"${csvSafe(v).replace(/"/g, '""')}"`).join(","));
 
     const csv = [headers.join(","), ...rows].join("\n");
     return new NextResponse(csv, {
@@ -89,8 +99,14 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const body = await req.json();
-  const { bookingId, ...registerData } = body;
+  // AUDIT FIX (R5): malformed JSON body crashed with 500 before validation.
+  let body: any = null;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const { bookingId, ...registerData } = body || {};
 
   if (!bookingId) {
     return NextResponse.json({ error: "bookingId required" }, { status: 400 });
@@ -108,16 +124,34 @@ export async function PATCH(req: NextRequest) {
   // appended), the old `catch {}` silently reset notes to {} — wiping the
   // paymentId / coupon / pricing data that refunds and invoices depend on.
   // Preserve the original text under _rawNotes instead.
+  // AUDIT FIX (R5 — mixed notes): processCancellation appends PLAIN TEXT
+  // ("\n\n[CANCELLED …]") after the JSON object, so notes like
+  // `{"paymentId":"pay_x",…}\n\n[CANCELLED …]` failed JSON.parse and the
+  // R3 fallback buried the WHOLE string (paymentId included) in _rawNotes —
+  // every later auto-refund degraded to MANUAL_ACTION_REQUIRED and coupon /
+  // pricing data was lost. The leading JSON object is now extracted and
+  // re-serialized WITH the audit trail appended, so nothing is lost.
   let notes: any = {};
-  let notesParsed = false;
+  let auditTrail = "";
+  const rawNotes = booking.notes || "";
   try {
-    notes = JSON.parse(booking.notes || "{}");
-    notesParsed = true;
+    notes = JSON.parse(rawNotes);
   } catch {
-    notes = {};
-  }
-  if (!notesParsed && booking.notes) {
-    notes._rawNotes = booking.notes; // keep the original text (audit trail)
+    const cut = rawNotes.indexOf("\n\n[");
+    let extracted = false;
+    if (cut > 0) {
+      try {
+        notes = JSON.parse(rawNotes.slice(0, cut));
+        auditTrail = rawNotes.slice(cut); // preserve the appended audit text
+        extracted = true;
+      } catch {
+        // leading part wasn't JSON either
+      }
+    }
+    if (!extracted && rawNotes) {
+      notes = {};
+      auditTrail = rawNotes;
+    }
   }
 
   // Merge check-in register data
@@ -138,7 +172,7 @@ export async function PATCH(req: NextRequest) {
   // looked-up record's real id.
   await db.booking.update({
     where: { id: booking.id },
-    data: { notes: JSON.stringify(notes) },
+    data: { notes: JSON.stringify(notes) + (auditTrail ? auditTrail : "") },
   });
 
   return NextResponse.json({ ok: true, message: "Check-in register updated" });

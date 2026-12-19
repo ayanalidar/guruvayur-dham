@@ -100,7 +100,12 @@ export async function GET(req: NextRequest) {
     const charged = getPaidAmount(b);
     if (pm === "CARD") cardCollected += charged;
     else if (pm.startsWith("RAZORPAY") || pm === "UPI") upiCollected += charged;
-    else cashCollected += charged; // COD / CASH / unset → settled at the desk
+    // AUDIT FIX (R5): getPaidAmount() returns 0 for CASH/COD/unset (it's a
+    // refund-eligibility helper — nothing was charged ONLINE), so "cash
+    // collected" was structurally always ₹0. Cash bookings settle the FULL
+    // stay amount at the desk, so the expected cash bucket is the booking
+    // amount (still an estimate — flagged above).
+    else cashCollected += b.amount;
   }
 
   return NextResponse.json({

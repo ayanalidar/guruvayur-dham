@@ -2408,3 +2408,47 @@ Verification:
 
 Stage Summary:
 - 14 remaining bugs fixed across pricing/inventory/security/admin/frontend; R3's 2 unpushed commits + this R4 commit pushed together to deploy everything.
+
+---
+Task ID: R5-audit
+Agent: main
+Task: Full re-audit of every feature/option after the R3+R4 deploy; find and fix remaining bugs.
+
+Work Log (R5 — bugs found & fixed, 30 total):
+HIGH:
+- [R5-1] Walk-in creation was 100% broken from the admin UI: AdminBookings WalkInDialog has no email input and always sends guestEmail:"" — z.string().email() rejects "" → every walk-in 400'd (walkin/route.ts:13). Empty string now allowed + normalized to undefined.
+- [R5-2] OTP login was dead two ways: (a) LoginPage input sliced to 4 digits while /api/auth/otp generates a 6-digit code (timingSafeEqual length check → "Invalid OTP" forever); (b) the OTP was only written to a staff-only DB row — no guest could ever READ it in production. Input is 6-digit now; the OTP is delivered via WhatsApp (same Cloud API credentials as booking confirmations, notify.sendWhatsApp) when configured; dev mode surfaces the OTP inline.
+MEDIUM (inventory/money):
+- [R5-3] Maintenance COMPLETED over-restored on sold-out days: the TAKE skips silently when available=0 but the RELEASE incremented whenever available<totalUnits — completing a block on a sold-out day invented a phantom sellable unit (overbooking). Release now only restores rows that carry a maintenanceNote (exactly symmetric with take).
+- [R5-4] CANCELLED→active restore had NO atomic claim in BOTH /api/bookings PATCH and /api/admin/reservations PATCH — two concurrent restores (double-click/two tabs) both re-blocked every night; one booking permanently ate 2 units. Both now claim via a conditional CANCELLED→RESTORING flip inside the transaction (loser gets 409); reservations route also moved the booking update INSIDE the tx.
+- [R5-5] Night-audit "cash collected" was structurally ₹0: the cash branch added getPaidAmount() which returns 0 for every non-online method (it's a refund-eligibility helper). Cash/COD/unset now count the booking amount (still labelled estimated).
+- [R5-6] Check-in register edit destroyed payment metadata on cancelled bookings: processCancellation appends plain-text audit notes after the JSON object → JSON.parse failed → the R3 fallback buried paymentId/coupon/pricing inside _rawNotes; every later auto-refund degraded to MANUAL_ACTION_REQUIRED. The leading JSON object is now extracted and re-serialized WITH the audit trail appended (nothing lost).
+- [R5-7] Public waiting-list POST crashed 500 on any non-date string ("whenever"); dates now validated (parseable + checkOut>checkIn → 400). PATCH overlap was boundary-inclusive (notified entries that merely touched the freed range) — strict half-open interval now.
+- [R5-8] Public kitchen-orders POST accepted unknown itemIds (silently dropped → confirmed ₹0 orders) and ignored menuItem.available. Items now validated server-side: unknown/unavailable → 400 listing them; order must have ≥1 valid item; stored items carry the DB name/price.
+- [R5-9] CSV formula injection: (a) export kitchen-orders left roomNumber (guest-controlled, public endpoint) unescaped — =HYPERLINK(...) executed on open; (b) the police/FRRO check-in register CSV had NO formula guard at all. Both prefixed dangerous cells (=+-@/tab) with a quote.
+- [R5-10] channel-webhook [code]: no stay-length cap (a multi-year event ran ~1,800 sequential updates in one 20s tx — guaranteed timeout) → 30-night cap like channel-inbox; unvalidated negative `amount` persisted raw → validated non-negative. channel-inbox amount validated too.
+- [R5-11] channel-inbox FABRICATED broadcast results: Math.random() > 0.05 wrote fake SUCCESS/FAILED SyncLogs — 5% of real imports raised a false "Failed to sync to Booking.com" alarm. Now uses the shared broadcastToChannels() helper (honest [SIMULATED] markers).
+- [R5-12] GuestBookingPage ?room= preselect never validated against the live room list → deactivated/unknown slug preselected a phantom room, ₹0 breakdown, failure only at final submit. Unknown slugs are dropped once rooms load.
+- [R5-13] RoomDetailPage kept activeImg state when navigating between rooms (no key) → broken hero image after moving from a 5-photo to a 3-photo room. key={slug} added in page.tsx.
+- [R5-14] DashboardPage: no .catch on the session/bookings/customers chain → infinite spinner on network error; "Joined <Month Year>" fabricated (session user has no createdAt → always current month) — now uses the customer record's createdAt and hides when unknown.
+MEDIUM (correctness):
+- [R5-15] getCrowdForecast: getMonth/getDate (LOCAL) inconsistent with the R4 getUTCDay fix; AND all five hardcoded festival dates were simply wrong (e.g. "Janmashtami Aug 26", "Holi Mar 14", "Diwali Oct 21" — none are 2025 or 2026 dates). Now UTC getters + VERIFIED 2026 dates (Holi Mar 4, Janmashtami Sep 4, Diwali Nov 8 — drikpanchang/timeanddate) + year-aware fallback (no festival claim for unknown years) + optional CROWD_FESTIVALS setting override.
+- [R5-16] Verify-failure toast promised an automatic refund that never runs on that path (auto-refund only fires on booking-creation failure; the webhook only alerts staff). Wording is honest now.
+LOW:
+- [R5-17] ~52 routes parsed req.json() outside try/catch → malformed bodies 500'd instead of 400. Shared safeJsonBody() added to api-safe.ts and swept across all API routes (45 auto-patched + 7 auth/review/events routes hand-patched).
+- [R5-18] coupons POST duplicate code → Prisma P2002 raw 500 → now 409 with a clear message. pooja-bookings + kitchen-orders PATCH on unknown id → P2025 500 → 404.
+- [R5-19] ical import guest-name extraction kept the WRONG side of "Summary - Room" ("Mr Sharma - King Deluxe" → guestName "King Deluxe"). Left side now.
+- [R5-20] admin/reservations GET: ?days=abc → NaN, ?startDate=abc → Invalid Date → Prisma 500. Both validated → 400.
+- [R5-21] pooja reminder scheduled at midnight−30min = 23:30 IST the PREVIOUS day (before the temple opens). Now 07:00 IST on the pooja day.
+- [R5-22] AdminHub pooja status PATCH ignored the response (success toast on 500) — checked now.
+- [R5-23] LoginPage register label said "min 6 chars" while the server enforces 8+ letters+numbers — label fixed.
+- [R5-24] KitchenOrderPage/RoomsPage availability+menu fetches had no .catch (unhandled rejections, silent empty UI).
+- [R5-25] GuestBookingPage demo-mode FULL payment displayed "Amount Paid ₹0" (status "DEMO" not recognised); "Synced to all 0 channel partners (Booking.com, MakeMyTrip, Goibibo, Agoda)" hardcoded names — honest wording now.
+Known limitations (documented, not changed):
+- /api/rooms filters to the static ROOMS slug list (R3 design): a room created in admin with a NEW slug never appears on guest pages. Room content (images/descriptions) is driven by site-data anyway — needs a proper DB-driven room-content feature, deliberately not rushed in this round.
+- Night-audit "cancellations" counts by updatedAt (re-edits re-count) — needs a cancelledAt column (schema change).
+- bookings GET take:200 (admin list truncation beyond 200 rows).
+
+Verification:
+- npx tsc --noEmit → 0 errors. ESLint on all 68 changed files → 0 errors. npm run build → success.
+- scripts/verify-r5.mjs → 19/19 PASS (walkin zod, mixed-notes extraction, date validation, festival dates, ical name, cash bucket).

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff, generateRef } from "@/lib/auth";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const PoojaBookingStatusEnum = z.enum([
   "SCHEDULED",
@@ -49,7 +50,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = CreatePoojaBookingSchema.safeParse(await req.json());
+  const parsed = CreatePoojaBookingSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -105,7 +106,7 @@ export async function PATCH(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdatePoojaBookingSchema.safeParse(await req.json());
+  const parsed = UpdatePoojaBookingSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -113,10 +114,19 @@ export async function PATCH(req: NextRequest) {
     );
   }
   const { id, status, prasadamNote } = parsed.data;
-  const booking = await db.poojaBooking.update({
-    where: { id },
-    data: { status, prasadamNote: prasadamNote || undefined },
-  });
+  // AUDIT FIX (R5): an unknown id threw Prisma P2025 → raw 500.
+  let booking;
+  try {
+    booking = await db.poojaBooking.update({
+      where: { id },
+      data: { status, prasadamNote: prasadamNote || undefined },
+    });
+  } catch (e: any) {
+    if (e?.code === "P2025") {
+      return NextResponse.json({ error: "Pooja booking not found" }, { status: 404 });
+    }
+    throw e;
+  }
   // If status → PRASADAM_READY, notify guest
   if (status === "PRASADAM_READY") {
     await db.notification.create({
@@ -133,14 +143,17 @@ export async function PATCH(req: NextRequest) {
 }
 
 async function pooyaReminder(date: Date, guestName: string, phone: string, poojaName: string, ref: string) {
-  // Reminder 30 min before pooja
-  const reminderTime = new Date(date.getTime() - 30 * 60 * 1000);
+  // AUDIT FIX (R5): preferredDate is a date-only value (UTC midnight), so
+  // "30 minutes before" scheduled the reminder for 23:30 IST the PREVIOUS
+  // day — long before the temple even opens. Poojas run during the day;
+  // remind at 07:00 IST (01:30 UTC) on the pooja day instead.
+  const reminderTime = new Date(date.getTime() + 90 * 60 * 1000);
   await db.reminder.create({
     data: {
       type: "POOJA",
       bookingRef: ref,
       guestName, guestPhone: phone,
-      message: `Reminder: Your ${poojaName} pooja is in 30 minutes. Please be ready at the temple.`,
+      message: `Reminder: Your ${poojaName} pooja is today. Please be ready at the temple.`,
       scheduledFor: reminderTime,
       channel: "WHATSAPP",
     },

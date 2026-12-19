@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireStaff } from "@/lib/auth";
 import { getSetting } from "@/lib/settings";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const SchedulePostSchema = z.object({
   postId: z.string().min(1),
@@ -46,7 +47,7 @@ export async function POST(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = SchedulePostSchema.safeParse(await req.json());
+  const parsed = SchedulePostSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },
@@ -151,7 +152,7 @@ export async function PUT(req: NextRequest) {
   const { error } = await requireStaff(req);
   if (error) return error;
 
-  const parsed = UpdatePostSeoSchema.safeParse(await req.json());
+  const parsed = UpdatePostSeoSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

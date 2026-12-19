@@ -5,6 +5,7 @@ import { requireStaff } from "@/lib/auth";
 import { getSetting } from "@/lib/settings";
 import { withRetry } from "@/lib/retry";
 import { sendEmailViaHostinger, isHostingerMailConfigured } from "@/lib/email";
+import { safeJsonBody } from "@/lib/api-safe";
 
 const SendEmailSchema = z.object({
   to: z.string().min(1).max(500),
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
   if (error) return error;
 
   try {
-    const parsed = SendEmailSchema.safeParse(await req.json());
+    const parsed = SendEmailSchema.safeParse(await safeJsonBody(req));
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Invalid input", details: parsed.error.flatten() },

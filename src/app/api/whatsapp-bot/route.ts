@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { chat } from "@/lib/ai/provider";
 import { rateLimit } from "@/lib/rate-limiter";
+import { safeJsonBody } from "@/lib/api-safe";
 
 // POST /api/whatsapp-bot · simulated WhatsApp chatbot
 // body: { phone, message }
@@ -27,7 +28,7 @@ export async function POST(req: NextRequest) {
   const rl = await rateLimit(req, { window: 60, max: 20, key: "whatsapp-bot" });
   if (!rl.ok) return NextResponse.json({ error: "Too many messages. Please wait a minute." }, { status: 429 });
 
-  const parsed = ChatSchema.safeParse(await req.json());
+  const parsed = ChatSchema.safeParse(await safeJsonBody(req));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid input", details: parsed.error.flatten() },

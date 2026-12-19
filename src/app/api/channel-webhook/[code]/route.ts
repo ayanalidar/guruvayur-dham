@@ -88,7 +88,13 @@ export async function POST(
   }
 
   // Parse the booking payload
-  const body = await req.json();
+  // AUDIT FIX (R5): malformed JSON crashed with 500 before validation.
+  let body: any = null;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
   const {
     channelBookingId,
     roomSlug,
@@ -99,7 +105,7 @@ export async function POST(
     checkOut,
     guests = 2,
     amount,
-  } = body;
+  } = body || {};
 
   // Validate required fields
   if (!channelBookingId || !roomSlug || !guestName || !guestPhone || !checkIn || !checkOut) {
@@ -153,10 +159,30 @@ export async function POST(
       { status: 400 }
     );
   }
+  // AUDIT FIX (R5 — missing stay cap): channel-inbox caps stays at 30
+  // nights but this endpoint didn't — a multi-year event ran ~1,800
+  // sequential availability updates inside ONE 20s transaction (guaranteed
+  // timeout / partial import). Same cap as everywhere else now.
+  if (nights > 30) {
+    return NextResponse.json(
+      { error: "Stays longer than 30 nights must be entered manually (contact the front desk)." },
+      { status: 400 }
+    );
+  }
 
   // Create the booking
   const ref = generateRef("GD");
-  const finalAmount = amount || Math.round(room.price * nights);
+  // AUDIT FIX (R5 — unvalidated amount): a negative or fractional `amount`
+  // was persisted raw to the Int column, corrupting invoices and revenue
+  // reports. Validate when supplied; the fallback (room.price × nights)
+  // stays server-computed.
+  if (amount !== undefined && amount !== null && (!Number.isFinite(Number(amount)) || Number(amount) < 0)) {
+    return NextResponse.json(
+      { error: "Invalid amount - must be a non-negative number" },
+      { status: 400 }
+    );
+  }
+  const finalAmount = Math.round(Number(amount) || Math.round(room.price * nights));
 
   // AUDIT FIX (overbooking race): this used to be check-then-act with an
   // UNCONDITIONAL decrement and no transaction — two concurrent OTA

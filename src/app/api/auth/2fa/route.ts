@@ -115,7 +115,9 @@ export async function PUT(req: NextRequest) {
   }
 
   const userId = session.user.id;
-  const { code } = await req.json();
+  // AUDIT FIX (R5): malformed JSON body crashed with 500 before validation.
+  let code: string | undefined;
+  try { ({ code } = await req.json()); } catch { code = undefined; }
   if (!code) return NextResponse.json({ error: "code required" }, { status: 400 });
 
   const tf = await db.twoFactorSecret.findUnique({ where: { userId } });
